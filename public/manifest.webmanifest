@@ -1,0 +1,24 @@
+{
+  "name": "Tuckshop Rush — SA Math Store Roguelike",
+  "short_name": "Tuckshop Rush",
+  "description": "Classroom-ready South African mental math roguelike PWA for Grades 1–9 with Cozy Daylight Mode, Guided Retry, and offline sync.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff8ed",
+  "theme_color": "#e85d2a",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

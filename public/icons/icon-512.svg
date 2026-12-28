@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="102" fill="#fff8ed"/>
+  <rect x="28" y="28" width="456" height="456" rx="80" fill="#fde68a" stroke="#1e1b18" stroke-width="18"/>
+  <!-- Awning -->
+  <rect x="46" y="90" width="420" height="70" rx="22" fill="#e85d2a" stroke="#1e1b18" stroke-width="14"/>
+  <rect x="130" y="96" width="64" height="96" fill="#fff8ed"/>
+  <rect x="318" y="96" width="64" height="96" fill="#fff8ed"/>
+  <path d="M46 154 h420 v48 a42 42 0 0 1 -84 0 a42 42 0 0 1 -84 0 a42 42 0 0 1 -84 0 a42 42 0 0 1 -84 0 a42 42 0 0 1 -84 0 z" fill="none" stroke="#1e1b18" stroke-width="14"/>
+  <!-- Counter -->
+  <rect x="64" y="346" width="384" height="94" rx="24" fill="#b45309" stroke="#1e1b18" stroke-width="14"/>
+  <!-- Bi-metallic R5 coin -->
+  <circle cx="256" cy="296" r="88" fill="#cbd5e1" stroke="#1e1b18" stroke-width="14"/>
+  <circle cx="256" cy="296" r="62" fill="#facc15" stroke="#92400e" stroke-width="8"/>
+  <text x="256" y="322" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="78" fill="#1e1b18">R5</text>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="38" fill="#fff8ed"/>
+  <rect x="10" y="10" width="172" height="172" rx="30" fill="#fde68a" stroke="#1e1b18" stroke-width="8"/>
+  <!-- Awning -->
+  <path d="M18 54 h156 v22 a19 19 0 0 1 -38 0 a19 19 0 0 1 -38 0 a19 19 0 0 1 -38 0 a19 19 0 0 1 -42 0 z" fill="#e85d2a" stroke="#1e1b18" stroke-width="6"/>
+  <rect x="18" y="34" width="156" height="24" rx="10" fill="#e85d2a" stroke="#1e1b18" stroke-width="6"/>
+  <rect x="52" y="37" width="24" height="36" fill="#fff8ed"/>
+  <rect x="116" y="37" width="24" height="36" fill="#fff8ed"/>
+  <!-- Counter & Rand Coin -->
+  <rect x="24" y="132" width="144" height="36" rx="10" fill="#b45309" stroke="#1e1b18" stroke-width="6"/>
+  <circle cx="96" cy="112" r="32" fill="#facc15" stroke="#1e1b18" stroke-width="6"/>
+  <circle cx="96" cy="112" r="22" fill="#fef08a" stroke="#b45309" stroke-width="3"/>
+  <text x="96" y="123" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="30" fill="#1e1b18">R5</text>
+</svg>

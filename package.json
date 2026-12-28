@@ -1,0 +1,33 @@
+{
+  "name": "tuckshop-rush",
+  "private": true,
+  "version": "4.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:full": "tsc -b && vite build && npm --prefix server run build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "start": "npm --prefix server run start",
+    "dev:server": "npm --prefix server run dev"
+  },
+  "dependencies": {
+    "@fontsource/fredoka": "^6.0.0",
+    "@fontsource/inter": "^6.0.0",
+    "idb": "^8.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.98.0",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}
