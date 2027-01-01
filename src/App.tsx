@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
 import { BridgingNumberLine } from './components/BridgingNumberLine';
-import { CurrencyTill } from './components/CurrencyTill';
+import { DragGhostLayer } from './components/DragGhostLayer';
 import { EndOfDayRitualModal } from './components/EndOfDayRitualModal';
 import { MorningGazetteModal } from './components/MorningGazetteModal';
 import { OrderTicket } from './components/OrderTicket';
 import { PerkDraftModal } from './components/PerkDraftModal';
 import { RunReportModal } from './components/RunReportModal';
-import { SettingsSheet } from './components/SettingsSheet';
 import { ShopCustomizerModal } from './components/ShopCustomizerModal';
+import { ShopWorkbench } from './components/ShopWorkbench';
+import { StartWindow } from './components/StartWindow';
 import { StickerBookModal } from './components/StickerBookModal';
 import { TeacherDashboardModal } from './components/TeacherDashboardModal';
-import { TitleWorldOverlay } from './components/TitleWorldOverlay';
 import { TopHud } from './components/TopHud';
+import { TutorialCoachOverlay } from './components/TutorialCoachOverlay';
+import { UnifiedMenuDrawer } from './components/UnifiedMenuDrawer';
 import { sound, type MusicMood } from './engine/audioEngine';
 import { getCampaignDayEvent } from './engine/campaign';
 import { evaluateNewStickers, STICKERS, type StickerDefinition } from './engine/cosmetics';
@@ -29,6 +32,14 @@ import {
 } from './engine/mathEngine';
 import { pickDraftPerks } from './engine/perks';
 import { ShopStageEngine } from './engine/ShopStageEngine';
+import { preloadCoreArt } from './engine/sprites/assetLoader';
+import {
+  advanceTutorialStep,
+  canPlaceItemOnTray,
+  getTutorialCoachMeta,
+  isOrderFullyPacked,
+  type TutorialStep,
+} from './engine/tutorialEngine';
 import {
   EMPTY_SKILL_STATS,
   type AwningStyleId,
@@ -41,6 +52,7 @@ import {
   type RunSummaryRecord,
   type SkillStatsMap,
 } from './engine/types';
+import { usePointerDrag, type DragPayload } from './engine/usePointerDrag';
 import { pickGreetingBanter, pickThanksBanter } from './i18n/banter';
 import {
   fetchDailyChallenge,
@@ -69,7 +81,7 @@ type PhaseState =
 export function App() {
   const [profile, setProfile] = useState<LearnerProfile>(() => createDefaultProfile());
   const [phase, setPhase] = useState<PhaseState>('title');
-  const [showSettings, setShowSettings] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
   const [showTeacher, setShowTeacher] = useState(false);
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [showStickers, setShowStickers] = useState(false);
@@ -85,18 +97,21 @@ export function App() {
   const [dayEarningsCents, setDayEarningsCents] = useState(0);
   const [dayRentCents, setDayRentCents] = useState(5500);
   const [hearts, setHearts] = useState(3);
-  const [timeLeftSec, setTimeLeftSec] = useState(60);
+  const [timeLeftSec, setTimeLeftSec] = useState(75);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
   const [perks, setPerks] = useState<string[]>([]);
   const [draftChoices, setDraftChoices] = useState<PerkDefinition[]>([]);
   const [gameoverReason, setGameoverReason] = useState('');
 
-  // Order & Guided Retry state
+  // Order, 2-Step Packing, Interactive Tutorial & Guided Retry state
   const [order, setOrder] = useState<CustomerOrder | null>(null);
   const [nextOrder, setNextOrder] = useState<CustomerOrder | null>(null);
   const [banterLine, setBanterLine] = useState('');
+  const [packedItems, setPackedItems] = useState<string[]>([]);
+  const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<'shelf' | 'till'>('shelf');
   const [tray, setTray] = useState<number[]>([]);
+  const [tutorialStep, setTutorialStep] = useState<TutorialStep | null>(null);
   const [guidedRetryActive, setGuidedRetryActive] = useState(false);
   const [hintUsed, setHintUsed] = useState(false);
   const [hintText, setHintText] = useState<string | null>(null);
@@ -123,16 +138,30 @@ export function App() {
   const orderStartTimeRef = useRef(0);
   const transitionTimerRef = useRef<number | null>(null);
   const handoverTimerRef = useRef<number | null>(null);
+  const autoSwitchTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const packedItemsRef = useRef<string[]>([]);
+  packedItemsRef.current = packedItems;
+  const trayRef = useRef<number[]>([]);
+  trayRef.current = tray;
 
   const settings = profile.settings;
   const lang = settings.language;
   const campaignEvent = useMemo(() => getCampaignDayEvent(day), [day]);
   const comboMult = useMemo(() => getComboMultiplier(streak, perks), [streak, perks]);
   const visibleDenoms = useMemo(
-    () => getVisibleDenominations(settings.grade, day),
-    [settings.grade, day]
+    () =>
+      tutorialStep !== null
+        ? [100, 200, 500, 1000]
+        : getVisibleDenominations(settings.grade, day),
+    [settings.grade, day, tutorialStep]
   );
+  const orderFullyPacked = useMemo(() => isOrderFullyPacked(order, packedItems), [order, packedItems]);
+
+  // Preload painted South African backdrops & wood texture early
+  useEffect(() => {
+    preloadCoreArt(profile.equipped.theme);
+  }, [profile.equipped.theme]);
 
   // Sync audio mute & music preference + adaptive Marimba mood
   useEffect(() => {
@@ -144,7 +173,7 @@ export function App() {
       if (phase === 'title' || phase === 'opening' || phase === 'gazette') {
         mood = 'title';
       } else if (phase === 'playing') {
-        if (guidedRetryActive) mood = 'guided';
+        if (guidedRetryActive || tutorialStep !== null) mood = 'guided';
         else if (comboMult >= 3) mood = 'fever3';
         else if (comboMult >= 2) mood = 'fever2';
         else mood = 'base';
@@ -153,7 +182,15 @@ export function App() {
       }
     }
     sound.setMusicMood(mood, settings.calmMode);
-  }, [comboMult, guidedRetryActive, phase, settings.calmMode, settings.musicEnabled, settings.muted]);
+  }, [
+    comboMult,
+    guidedRetryActive,
+    phase,
+    settings.calmMode,
+    settings.musicEnabled,
+    settings.muted,
+    tutorialStep,
+  ]);
 
   // Apply Calm Mode attribute to document root
   useEffect(() => {
@@ -185,11 +222,11 @@ export function App() {
     };
   }, []);
 
-  // Mount & re-bind Canvas 2D ShopStageEngine cleanly across Title Hero <-> Shift transitions
-  const isTitleHero = phase === 'title' || phase === 'opening';
+  // Mount Canvas 2D ShopStageEngine whenever outside the Start Window
+  const isTitleScreen = phase === 'title';
   useEffect(() => {
-    if (!canvasRef.current) return;
-    const engine = new ShopStageEngine(canvasRef.current, !isTitleHero);
+    if (isTitleScreen || !canvasRef.current) return;
+    const engine = new ShopStageEngine(canvasRef.current, phase !== 'opening');
     stageRef.current = engine;
     engine.start();
 
@@ -200,7 +237,9 @@ export function App() {
       engine.stop();
       stageRef.current = null;
     };
-  }, [isTitleHero]);
+    // Intentionally re-mount only when entering/exiting the play theater
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTitleScreen]);
 
   // Push React state snapshot into decoupled Canvas engine
   useEffect(() => {
@@ -210,6 +249,7 @@ export function App() {
       mode: settings.mode,
       calmMode: settings.calmMode,
       guidedRetryActive,
+      needsPacking: Boolean(order && !orderFullyPacked),
       dayEarningsCents,
       dayRentCents,
       comboMultiplier: comboMult,
@@ -219,7 +259,7 @@ export function App() {
       banterLine,
       activePerks: perks,
       equipped: profile.equipped,
-      weather: phase === 'title' ? 'sunny' : campaignEvent.weather,
+      weather: phase === 'title' || tutorialStep !== null ? 'sunny' : campaignEvent.weather,
     });
   }, [
     banterLine,
@@ -230,6 +270,7 @@ export function App() {
     guidedRetryActive,
     nextOrder,
     order,
+    orderFullyPacked,
     patience,
     perks,
     phase,
@@ -237,6 +278,7 @@ export function App() {
     settings.calmMode,
     settings.grade,
     settings.mode,
+    tutorialStep,
   ]);
 
   const showStickerBanner = useCallback((stickerId: string) => {
@@ -249,7 +291,10 @@ export function App() {
   }, []);
 
   const commitProfileUpdate = useCallback(
-    (updater: (prev: LearnerProfile) => LearnerProfile, stickerCtx?: Parameters<typeof evaluateNewStickers>[0]) => {
+    (
+      updater: (prev: LearnerProfile) => LearnerProfile,
+      stickerCtx?: Parameters<typeof evaluateNewStickers>[0]
+    ) => {
       setProfile(prev => {
         let next = updater(prev);
         if (stickerCtx) {
@@ -415,19 +460,35 @@ export function App() {
     [commitProfileUpdate, profile.learnerId, profile.settings]
   );
 
+  const clearTimers = useCallback(() => {
+    if (transitionTimerRef.current) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    if (handoverTimerRef.current) {
+      window.clearTimeout(handoverTimerRef.current);
+      handoverTimerRef.current = null;
+    }
+    if (autoSwitchTimerRef.current) {
+      window.clearTimeout(autoSwitchTimerRef.current);
+      autoSwitchTimerRef.current = null;
+    }
+  }, []);
+
   const queueNextOrders = useCallback(
     (
       gradeVal: LearnerSettings['grade'],
       dayVal: number,
       perksVal: string[],
-      promotedOrder?: CustomerOrder | null,
-      startWithTutorial = false
+      promotedOrder?: CustomerOrder | null
     ) => {
+      if (autoSwitchTimerRef.current) {
+        window.clearTimeout(autoSwitchTimerRef.current);
+        autoSwitchTimerRef.current = null;
+      }
       const evt = getCampaignDayEvent(dayVal);
       let current: CustomerOrder;
-      if (startWithTutorial) {
-        current = createGogoTutorialOrder();
-      } else if (promotedOrder) {
+      if (promotedOrder) {
         current = promotedOrder;
       } else {
         orderCounterRef.current += 1;
@@ -454,11 +515,9 @@ export function App() {
 
       setOrder(current);
       setNextOrder(upcoming);
-      setBanterLine(
-        current.isTutorial
-          ? 'Sawubona! 1 Vetkoek is R6. Here’s R10 — tap my R4 change!'
-          : pickGreetingBanter(lang, current.archetype, current.orderNumber)
-      );
+      setBanterLine(pickGreetingBanter(lang, current.archetype, current.orderNumber));
+      setPackedItems([]);
+      setActiveWorkbenchTab('shelf');
       setTray([]);
       setGuidedRetryActive(false);
       setHintUsed(false);
@@ -477,14 +536,7 @@ export function App() {
       currentBank: number,
       activePerks: string[]
     ) => {
-      if (transitionTimerRef.current) {
-        window.clearTimeout(transitionTimerRef.current);
-        transitionTimerRef.current = null;
-      }
-      if (handoverTimerRef.current) {
-        window.clearTimeout(handoverTimerRef.current);
-        handoverTimerRef.current = null;
-      }
+      clearTimers();
       setHandoverLocked(false);
       sound.shutterRoll(false);
       const surplus = Math.max(0, earnedCents - rentCents);
@@ -493,7 +545,6 @@ export function App() {
       setDraftChoices(pickDraftPerks(settings.grade, activePerks, rngRef.current));
       setPhase('ritual');
 
-      // Bank surplus into persistent Tuckshop Treasury & check campaign stickers
       commitProfileUpdate(
         prev => {
           const g = prev.settings.grade;
@@ -519,19 +570,12 @@ export function App() {
         }
       );
     },
-    [commitProfileUpdate, profile, settings.calmMode, settings.grade]
+    [clearTimers, commitProfileUpdate, profile, settings.calmMode, settings.grade]
   );
 
   const endRun = useCallback(
     (reason: string) => {
-      if (transitionTimerRef.current) {
-        window.clearTimeout(transitionTimerRef.current);
-        transitionTimerRef.current = null;
-      }
-      if (handoverTimerRef.current) {
-        window.clearTimeout(handoverTimerRef.current);
-        handoverTimerRef.current = null;
-      }
+      clearTimers();
       setHandoverLocked(false);
       setGameoverReason(reason);
       setPhase('gameover');
@@ -551,6 +595,7 @@ export function App() {
     [
       bankCents,
       bestStreak,
+      clearTimers,
       dailyDate,
       day,
       firstTryCorrect,
@@ -563,19 +608,12 @@ export function App() {
     ]
   );
 
-  // Pull Shutter Up from Living Title World -> Animated Shutter Clatter -> Morning Gazette!
   const pullShutterAndStartRun = useCallback(
     async (daily: boolean) => {
       sound.unlock();
-      if (transitionTimerRef.current) {
-        window.clearTimeout(transitionTimerRef.current);
-        transitionTimerRef.current = null;
-      }
-      if (handoverTimerRef.current) {
-        window.clearTimeout(handoverTimerRef.current);
-        handoverTimerRef.current = null;
-      }
+      clearTimers();
       setHandoverLocked(false);
+      setTutorialStep(null);
 
       let seedStr = `free_${Date.now()}_${Math.random()}`;
       let dDate = getTodayIsoDate();
@@ -615,31 +653,94 @@ export function App() {
       setSkills(EMPTY_SKILL_STATS());
       setOrder(null);
       setNextOrder(null);
+      setPackedItems([]);
+      setTray([]);
+      setActiveWorkbenchTab('shelf');
 
-      // Choreographed Shutter-Up Opening Sequence!
       setPhase('opening');
       sound.shutterRoll(true);
 
-      const delayMs = settings.calmMode ? 240 : 720;
+      const delayMs = settings.calmMode ? 220 : 620;
       transitionTimerRef.current = window.setTimeout(() => {
         setPhase('gazette');
       }, delayMs);
     },
-    [settings.calmMode, settings.grade, settings.mode, settings.rushHourModifier]
+    [clearTimers, settings.calmMode, settings.grade, settings.mode, settings.rushHourModifier]
   );
+
+  /**
+   * Launches the dedicated 5-beat Animated Coached Tutorial with Gogo Nomsa.
+   */
+  const startInteractiveTutorial = useCallback(() => {
+    sound.unlock();
+    clearTimers();
+    setHandoverLocked(false);
+    setShowMenu(false);
+    setIsDailyChallenge(false);
+    setDay(1);
+    setDayEarningsCents(0);
+    setDayRentCents(5500);
+    setStreak(0);
+    setPerks([]);
+    setGuidedRetryActive(false);
+    setHintUsed(false);
+    setHintText(null);
+    setPatience(1);
+    setPackedItems([]);
+    setTray([]);
+    setActiveWorkbenchTab('shelf');
+    setOrder(createGogoTutorialOrder());
+    setNextOrder(null);
+    setBanterLine('Sawubona! 1 warm Vetkoek please — here is R10!');
+    setTutorialStep('meet_customer');
+    orderStartTimeRef.current = performance.now();
+    sound.schoolBell();
+    setPhase('playing');
+  }, [clearTimers]);
+
+  const handleTutorialNextCta = useCallback(() => {
+    if (!tutorialStep) return;
+    if (tutorialStep === 'complete') {
+      commitProfileUpdate(prev => ({ ...prev, tutorialCompleted: true }));
+      setTutorialStep(null);
+      pullShutterAndStartRun(false);
+      return;
+    }
+    const next = advanceTutorialStep(tutorialStep, { type: 'CTA_NEXT' });
+    setTutorialStep(next);
+    const meta = getTutorialCoachMeta(next, trayRef.current.reduce((a, b) => a + b, 0));
+    if (meta.requiredTab) {
+      setActiveWorkbenchTab(meta.requiredTab);
+    }
+  }, [commitProfileUpdate, pullShutterAndStartRun, tutorialStep]);
+
+  const handleSkipTutorial = useCallback(() => {
+    commitProfileUpdate(prev => ({ ...prev, tutorialCompleted: true }));
+    setTutorialStep(null);
+    pullShutterAndStartRun(false);
+  }, [commitProfileUpdate, pullShutterAndStartRun]);
+
+  const handleReturnToStart = useCallback(() => {
+    clearTimers();
+    setHandoverLocked(false);
+    setTutorialStep(null);
+    setOrder(null);
+    setNextOrder(null);
+    setPackedItems([]);
+    setTray([]);
+    setActiveWorkbenchTab('shelf');
+    setGuidedRetryActive(false);
+    setHintText(null);
+    sound.shutterRoll(false);
+    setPhase('title');
+  }, [clearTimers]);
 
   const handleRingMorningBell = useCallback(() => {
     sound.unlock();
     sound.schoolBell();
     setPhase('playing');
-    const shouldRunTutorial = day === 1 && !profile.tutorialCompleted && !isDailyChallenge;
-    queueNextOrders(settings.grade, day, perks, null, shouldRunTutorial);
-  }, [day, isDailyChallenge, perks, profile.tutorialCompleted, queueNextOrders, settings.grade]);
-
-  const handleSkipTutorial = useCallback(() => {
-    commitProfileUpdate(prev => ({ ...prev, tutorialCompleted: true }));
-    queueNextOrders(settings.grade, day, perks, nextOrder, false);
-  }, [commitProfileUpdate, day, nextOrder, perks, queueNextOrders, settings.grade]);
+    queueNextOrders(settings.grade, day, perks, null);
+  }, [day, perks, queueNextOrders, settings.grade]);
 
   const handleSelectPerk = useCallback(
     (perkId: string) => {
@@ -667,20 +768,23 @@ export function App() {
       setDayFirstTryCorrect(0);
       setDayGuidedCompletions(0);
       setOrder(null);
+      setPackedItems([]);
+      setTray([]);
+      setActiveWorkbenchTab('shelf');
       setPhase('gazette');
     },
     [day, perks, settings.grade, settings.mode, settings.rushHourModifier]
   );
 
-  // Rush shift timer & customer patience loop (paused cleanly during Guided Retry, Handover, Settings & Tutorial)
+  // Rush shift timer & customer patience loop (paused cleanly during Guided Retry, Handover, Menu & Tutorial)
   useEffect(() => {
-    if (phase !== 'playing' || !order || order.isTutorial) return;
+    if (phase !== 'playing' || !order || order.isTutorial || tutorialStep !== null) return;
 
     const interval = window.setInterval(() => {
       if (
         guidedRetryActive ||
         handoverLocked ||
-        showSettings ||
+        showMenu ||
         showTeacher ||
         showCustomizer ||
         showStickers
@@ -704,12 +808,13 @@ export function App() {
           return next;
         });
 
+        // Gentler base drain while packing so 2-step serving feels brisk without math anxiety
         const baseDrain =
           settings.grade === 'foundation'
-            ? 0.036
+            ? 0.028
             : settings.grade === 'intermediate'
-              ? 0.044
-              : 0.05;
+              ? 0.036
+              : 0.042;
         const awningScale = perks.includes('patient_queue') ? 0.75 : 1;
         const drain = dt * baseDrain * order.patienceDrainMultiplier * awningScale;
 
@@ -757,48 +862,189 @@ export function App() {
     settings.grade,
     settings.mode,
     showCustomizer,
-    showSettings,
+    showMenu,
     showStickers,
     showTeacher,
+    tutorialStep,
   ]);
 
-  const handleAddDenom = useCallback(
-    (cents: number) => {
+  // Step 1: Place a snack from the Tuckshop Shelf onto the Counter Serving Tray
+  const handleServeSnack = useCallback(
+    (itemId: string, dropClientPos?: { x: number; y: number }) => {
       if (phase !== 'playing' || !order || handoverLocked) return;
       sound.unlock();
-      setTray(prev => {
-        if (prev.length >= 20) return prev;
-        return [...prev, cents];
-      });
-      sound.coin(cents);
-      stageRef.current?.tossCurrency(cents);
+      const check = canPlaceItemOnTray(order, packedItemsRef.current, itemId);
+      if (!check.ok) {
+        sound.undo();
+        const msg =
+          check.reason === 'already_full'
+            ? 'Already packed enough of those!'
+            : 'Check the customer’s order!';
+        stageRef.current?.rejectWrongSnack(itemId, msg, dropClientPos);
+        return;
+      }
+
+      const nextPacked = [...packedItemsRef.current, itemId];
+      setPackedItems(nextPacked);
+      sound.coin(500);
+      if (!settings.calmMode && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(10);
+      }
+      stageRef.current?.placeSnackOnTray(itemId, dropClientPos);
+
+      const nowFull = isOrderFullyPacked(order, nextPacked);
+      if (tutorialStep !== null) {
+        const nextStep = advanceTutorialStep(tutorialStep, {
+          type: 'SNACK_PACKED',
+          isFullyPacked: nowFull,
+        });
+        setTutorialStep(nextStep);
+        if (nowFull) {
+          setActiveWorkbenchTab('till');
+        }
+      } else if (nowFull) {
+        if (autoSwitchTimerRef.current) window.clearTimeout(autoSwitchTimerRef.current);
+        autoSwitchTimerRef.current = window.setTimeout(() => {
+          setActiveWorkbenchTab('till');
+          autoSwitchTimerRef.current = null;
+        }, settings.calmMode ? 120 : 280);
+      }
     },
-    [handoverLocked, order, phase]
+    [handoverLocked, order, phase, settings.calmMode, tutorialStep]
+  );
+
+  // Step 2: Move a coin or Big 5 banknote from the Wooden Cash Till onto the Counter Change Mat
+  const handleAddDenom = useCallback(
+    (cents: number, dropClientPos?: { x: number; y: number }) => {
+      if (phase !== 'playing' || !order || handoverLocked) return;
+      sound.unlock();
+      if (trayRef.current.length >= 20) return;
+
+      const nextTray = [...trayRef.current, cents];
+      setTray(nextTray);
+      sound.coin(cents);
+      if (!settings.calmMode && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(8);
+      }
+      stageRef.current?.tossCurrency(cents, dropClientPos);
+
+      if (tutorialStep !== null) {
+        const nextSum = nextTray.reduce((a, b) => a + b, 0);
+        setTutorialStep(prev =>
+          prev
+            ? advanceTutorialStep(prev, {
+                type: 'CHANGE_UPDATED',
+                traySumCents: nextSum,
+                expectedChangeCents: order.expectedChangeCents,
+              })
+            : null
+        );
+      }
+    },
+    [handoverLocked, order, phase, settings.calmMode, tutorialStep]
   );
 
   const handleRemoveAt = useCallback(
     (index: number) => {
       if (phase !== 'playing' || handoverLocked) return;
-      setTray(prev => prev.filter((_, i) => i !== index));
+      const nextTray = trayRef.current.filter((_, i) => i !== index);
+      setTray(nextTray);
       sound.undo();
       stageRef.current?.removeCurrencyAt(index);
+
+      if (tutorialStep !== null && order) {
+        const nextSum = nextTray.reduce((a, b) => a + b, 0);
+        setTutorialStep(prev =>
+          prev
+            ? advanceTutorialStep(prev, {
+                type: 'CHANGE_UPDATED',
+                traySumCents: nextSum,
+                expectedChangeCents: order.expectedChangeCents,
+              })
+            : null
+        );
+      }
     },
-    [handoverLocked, phase]
+    [handoverLocked, order, phase, tutorialStep]
   );
 
   const handleUndo = useCallback(() => {
-    if (phase !== 'playing' || handoverLocked) return;
-    setTray(prev => prev.slice(0, -1));
-    sound.undo();
-    stageRef.current?.popLastCurrency();
-  }, [handoverLocked, phase]);
+    if (phase !== 'playing' || handoverLocked || trayRef.current.length === 0) return;
+    handleRemoveAt(trayRef.current.length - 1);
+  }, [handleRemoveAt, handoverLocked, phase]);
 
   const handleClear = useCallback(() => {
     if (phase !== 'playing' || handoverLocked) return;
     setTray([]);
     sound.undo();
     stageRef.current?.clearCurrencyTray();
-  }, [handoverLocked, phase]);
+    if (tutorialStep !== null && order) {
+      setTutorialStep(prev =>
+        prev
+          ? advanceTutorialStep(prev, {
+              type: 'CHANGE_UPDATED',
+              traySumCents: 0,
+              expectedChangeCents: order.expectedChangeCents,
+            })
+          : null
+      );
+    }
+  }, [handoverLocked, order, phase, tutorialStep]);
+
+  // Unified Drag-First + Tap-Friendly Pointer Drag Engine
+  const handleDragTap = useCallback(
+    (payload: DragPayload) => {
+      if (payload.kind === 'snack') {
+        handleServeSnack(payload.itemId);
+      } else {
+        handleAddDenom(payload.denomCents);
+      }
+    },
+    [handleAddDenom, handleServeSnack]
+  );
+
+  const handleDragDrop = useCallback(
+    (payload: DragPayload, clientPos: { x: number; y: number }) => {
+      if (payload.kind === 'snack') {
+        handleServeSnack(payload.itemId, clientPos);
+      } else {
+        handleAddDenom(payload.denomCents, clientPos);
+      }
+    },
+    [handleAddDenom, handleServeSnack]
+  );
+
+  const handleHoverZoneChange = useCallback(
+    (zone: 'none' | 'tray' | 'mat', hovering: boolean) => {
+      stageRef.current?.setDragHighlight(zone, hovering);
+    },
+    []
+  );
+
+  const { activeDrag, startPointer } = usePointerDrag({
+    stageRef: canvasRef,
+    disabled: phase !== 'playing' || handoverLocked,
+    onTap: handleDragTap,
+    onDrop: handleDragDrop,
+    onHoverZoneChange: handleHoverZoneChange,
+  });
+
+  // Allow tapping directly on placed snacks or coins on the counter canvas to return them
+  const handleStageCanvasTap = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (phase !== 'playing' || handoverLocked || activeDrag) return;
+      const hit = stageRef.current?.hitTestCounterToken(e.clientX, e.clientY);
+      if (!hit) return;
+      if (hit.kind === 'currency') {
+        handleRemoveAt(hit.index);
+      } else if (hit.kind === 'snack') {
+        setPackedItems(prev => prev.filter((_, i) => i !== hit.index));
+        stageRef.current?.removeSnackAt(hit.index);
+        sound.undo();
+      }
+    },
+    [activeDrag, handleRemoveAt, handoverLocked, phase]
+  );
 
   const handleHint = useCallback(() => {
     if (phase !== 'playing' || !order || handoverLocked) return;
@@ -819,6 +1065,18 @@ export function App() {
   const handleGiveChange = useCallback(() => {
     if (phase !== 'playing' || !order || handoverLocked) return;
     sound.unlock();
+
+    // Enforce Step 1 gently with zero penalty if snacks aren't all on the counter tray yet
+    if (!isOrderFullyPacked(order, packedItemsRef.current)) {
+      sound.undo();
+      setActiveWorkbenchTab('shelf');
+      stageRef.current?.rejectWrongSnack(
+        order.lines[0]?.item.id || 'vetkoek',
+        'Pack snacks onto tray first!'
+      );
+      return;
+    }
+
     const givenCents = tray.reduce((a, b) => a + b, 0);
 
     if (givenCents === order.expectedChangeCents) {
@@ -827,18 +1085,20 @@ export function App() {
       const usedFewestCoins =
         tray.length === minCoinsNeeded(order.expectedChangeCents, visibleDenoms);
 
-      // Record skill mastery telemetry
-      setSkills(prev => {
-        const cur = prev[order.category];
-        return {
-          ...prev,
-          [order.category]: {
-            attempts: cur.attempts + 1,
-            firstTryCorrect: cur.firstTryCorrect + (wasGuided ? 0 : 1),
-            guidedCompletions: cur.guidedCompletions + (wasGuided ? 1 : 0),
-          },
-        };
-      });
+      // Record skill mastery telemetry (only for real shift orders, not tutorial practice)
+      if (!order.isTutorial) {
+        setSkills(prev => {
+          const cur = prev[order.category];
+          return {
+            ...prev,
+            [order.category]: {
+              attempts: cur.attempts + 1,
+              firstTryCorrect: cur.firstTryCorrect + (wasGuided ? 0 : 1),
+              guidedCompletions: cur.guidedCompletions + (wasGuided ? 1 : 0),
+            },
+          };
+        });
+      }
 
       // Base profit + Campaign Day event twists + Perks
       let baseProfit = Math.max(800, Math.round((order.finalTotalCents * 0.55) / 100) * 100);
@@ -866,25 +1126,27 @@ export function App() {
         nextStreak = streak + 1;
         setStreak(nextStreak);
         setBestStreak(b => Math.max(b, nextStreak));
-        setFirstTryCorrect(c => c + 1);
-        setDayFirstTryCorrect(c => c + 1);
+        if (!order.isTutorial) {
+          setFirstTryCorrect(c => c + 1);
+          setDayFirstTryCorrect(c => c + 1);
+        }
 
         const nextMult = getComboMultiplier(nextStreak, perks);
-        const speedFactor = settings.mode === 'cozy' && elapsedSec > 20 ? 0.7 : 1;
+        const speedFactor = settings.mode === 'cozy' && elapsedSec > 24 ? 0.7 : 1;
         const drinkBoost = hasDrinks ? campaignEvent.drinkTipMultiplier : 1;
         tipCents =
           Math.round((300 * nextMult * order.tipMultiplier * speedFactor * drinkBoost) / 50) * 50;
 
-        if (!settings.showSumHelper) {
+        if (!settings.showSumHelper && !order.isTutorial) {
           const mentalBonus = perks.includes('mental_master') ? 800 : 300;
           tipCents += mentalBonus;
           bonusTags.push(`Mental +${formatRand(mentalBonus)}`);
         }
-        if (perks.includes('turbo_bell') && elapsedSec < 8) {
+        if (perks.includes('turbo_bell') && elapsedSec < 10) {
           fastServe = true;
           tipCents += 600;
           if (settings.mode === 'rush') {
-            setTimeLeftSec(tSec => Math.min(90, tSec + 2));
+            setTimeLeftSec(tSec => Math.min(105, tSec + 2));
             bonusTags.push('Turbo +2s');
           } else {
             bonusTags.push('Fast +R6');
@@ -909,9 +1171,11 @@ export function App() {
         totalGainCents = Math.round((totalGainCents * 1.5) / 100) * 100;
       }
 
-      const nextDayEarnings = dayEarningsCents + totalGainCents;
-      setDayEarningsCents(nextDayEarnings);
-      setTotalRunProfitCents(p => p + totalGainCents);
+      const nextDayEarnings = order.isTutorial ? dayEarningsCents : dayEarningsCents + totalGainCents;
+      if (!order.isTutorial) {
+        setDayEarningsCents(nextDayEarnings);
+        setTotalRunProfitCents(p => p + totalGainCents);
+      }
 
       if (wasGuided) {
         sound.guidedComplete();
@@ -927,32 +1191,33 @@ export function App() {
         navigator.vibrate([12, 24, 18]);
       }
       stageRef.current?.triggerCelebration(
-        `+${formatRand(totalGainCents)}${labelTag}`,
+        order.isTutorial ? '✓ Exact R4!' : `+${formatRand(totalGainCents)}${labelTag}`,
         wasGuided,
         thanksText,
         fastServe
       );
 
-      // Update lifetime mastery counters & check Sticker unlocks!
       commitProfileUpdate(
         prev => ({
           ...prev,
           tutorialCompleted: prev.tutorialCompleted || Boolean(order.isTutorial),
-          totalOrdersServed: prev.totalOrdersServed + 1,
+          totalOrdersServed: prev.totalOrdersServed + (order.isTutorial ? 0 : 1),
           totalGuidedWins: prev.totalGuidedWins + (wasGuided ? 1 : 0),
-          totalFewestCoinWins: prev.totalFewestCoinWins + (!wasGuided && usedFewestCoins ? 1 : 0),
+          totalFewestCoinWins:
+            prev.totalFewestCoinWins + (!wasGuided && !order.isTutorial && usedFewestCoins ? 1 : 0),
         }),
         {
           profile,
-          justServedOrder: true,
+          justServedOrder: !order.isTutorial,
           justCompletedTutorial: Boolean(order.isTutorial),
-          justUsedMentalMode: !wasGuided && !settings.showSumHelper,
+          justUsedMentalMode: !wasGuided && !order.isTutorial && !settings.showSumHelper,
           currentStreak: nextStreak,
         }
       );
 
       setHandoverLocked(true);
       setTray([]);
+      setPackedItems([]);
       setGuidedRetryActive(false);
       setHintText(null);
       const handoverMs = getHandoverDurationMs(settings.calmMode);
@@ -960,10 +1225,16 @@ export function App() {
       handoverTimerRef.current = window.setTimeout(() => {
         handoverTimerRef.current = null;
         setHandoverLocked(false);
+        if (order.isTutorial && tutorialStep !== null) {
+          setTutorialStep(prev =>
+            prev ? advanceTutorialStep(prev, { type: 'ORDER_HANDED_OVER' }) : 'complete'
+          );
+          return;
+        }
         if (settings.mode === 'cozy' && nextDayEarnings >= dayRentCents) {
           openEndOfDayRitual(nextDayEarnings, dayRentCents, day, bankCents, perks);
         } else {
-          queueNextOrders(settings.grade, day, perks, nextOrder, false);
+          queueNextOrders(settings.grade, day, perks, nextOrder);
         }
       }, handoverMs);
     } else {
@@ -1003,6 +1274,7 @@ export function App() {
     settings.showSumHelper,
     streak,
     tray,
+    tutorialStep,
     visibleDenoms,
   ]);
 
@@ -1011,7 +1283,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         phase !== 'playing' ||
-        showSettings ||
+        showMenu ||
         showTeacher ||
         showCustomizer ||
         showStickers
@@ -1035,6 +1307,7 @@ export function App() {
 
       if (keyToDenom[e.key] && visibleDenoms.includes(keyToDenom[e.key])) {
         e.preventDefault();
+        setActiveWorkbenchTab('till');
         handleAddDenom(keyToDenom[e.key]);
       } else if (e.key === 'Backspace') {
         e.preventDefault();
@@ -1042,7 +1315,7 @@ export function App() {
       } else if (e.key === 'Escape') {
         e.preventDefault();
         handleClear();
-      } else if (e.key === 'Enter' || e.key === ' ') {
+      } else if (e.key === 'Enter') {
         e.preventDefault();
         handleGiveChange();
       } else if (e.key.toLowerCase() === 'h') {
@@ -1061,11 +1334,27 @@ export function App() {
     handleUndo,
     phase,
     showCustomizer,
-    showSettings,
+    showMenu,
     showStickers,
     showTeacher,
     visibleDenoms,
   ]);
+
+  const getDropZoneRect = useCallback((zone: 'tray' | 'mat') => {
+    return stageRef.current?.getDropZoneClientRect(zone) ?? null;
+  }, []);
+
+  const speakText = useCallback((text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.94;
+      window.speechSynthesis.speak(u);
+    } catch {
+      // Ignore speech synthesis errors on muted/restricted devices
+    }
+  }, []);
 
   const goalPct = Math.min(100, Math.round((dayEarningsCents / Math.max(1, dayRentCents)) * 100));
   const traySumCents = tray.reduce((a, b) => a + b, 0);
@@ -1084,26 +1373,30 @@ export function App() {
   const runAccPct =
     runTotalServed > 0 ? Math.round((firstTryCorrect / runTotalServed) * 100) : 100;
 
-  // Compute Gogo Nomsa 10-second tutorial spotlight (R4 change = R2 + R2 -> Give ✓)
-  const isTutorialOrder = Boolean(phase === 'playing' && order?.isTutorial && !handoverLocked);
+  // Tutorial spotlight targets
+  const tutorialHighlightSnackId =
+    tutorialStep === 'drag_item' ? 'vetkoek' : null;
   const tutorialHighlightDenom =
-    isTutorialOrder && traySumCents < 400
-      ? 400 - traySumCents >= 200
-        ? 200
-        : 100
+    tutorialStep === 'drag_change'
+      ? traySumCents < 400
+        ? 400 - traySumCents >= 200
+          ? 200
+          : 100
+        : null
       : null;
-  const tutorialHighlightGive = isTutorialOrder && traySumCents === 400;
+  const tutorialHighlightGive = tutorialStep === 'hand_over';
 
   return (
     <>
       <div className="awning-bar" />
-      <main className="app-shell">
+      <div className="app-shell">
         <TopHud
           grade={settings.grade}
           mode={settings.mode}
           day={day}
           weekdayName={campaignEvent.weekdayName}
-          isTitleScreen={isTitleHero}
+          isTitleScreen={isTitleScreen}
+          isTutorialActive={tutorialStep !== null}
           dayEarningsCents={dayEarningsCents}
           dayRentCents={dayRentCents}
           treasuryCents={profile.treasuryCents}
@@ -1117,64 +1410,31 @@ export function App() {
           isOnline={isOnline}
           pendingSyncCount={pendingSyncCount}
           activePerkCount={perks.length}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenMenu={() => setShowMenu(true)}
         />
 
-        {/* LIVING ANIMATED TITLE WORLD vs ZERO-SCROLL SHIFT THEATER */}
-        {isTitleHero ? (
-          <div className="title-world-shell">
-            <section className="card stage-frame is-title-hero" aria-label="Living Tuckshop Title World">
-              <div className="canvas-wrap">
-                <canvas ref={canvasRef} />
-              </div>
-              <div className="sill-goal-bar is-title">
-                <span className="sill-title-text">🌅 MON–FRI CAMPAIGN • ENDLESS</span>
-                <span className="sill-title-status">
-                  {phase === 'opening' ? '⬆️ OPENING...' : 'READY'}
-                </span>
-              </div>
-            </section>
-
-            <TitleWorldOverlay
-              profile={profile}
-              settings={settings}
-              dailyDate={dailyDate}
-              onUpdateSettings={updateSettings}
-              onPullShutterOpen={pullShutterAndStartRun}
-              onOpenCustomizer={() => setShowCustomizer(true)}
-              onOpenStickers={() => setShowStickers(true)}
-              onOpenTeacher={() => setShowTeacher(true)}
-            />
-          </div>
+        {isTitleScreen ? (
+          <StartWindow
+            profile={profile}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onStartGame={() => pullShutterAndStartRun(false)}
+            onStartTutorial={startInteractiveTutorial}
+          />
         ) : (
-          <div className="play-theater">
-            {/* Primary Column: Living Stage + Overlaid Tutorial/Hint/Guided + Compact Order Strip */}
+          <main className="play-theater">
+            {/* Upper Zone: Painted Illustrated Tuckshop Stage + Order Strip */}
             <div className="stage-col-primary">
               <section className="card stage-frame" aria-label="Animated Tuckshop Counter">
                 <div className="canvas-wrap">
-                  <canvas ref={canvasRef} />
-
-                  {/* Gogo Nomsa 10-Second Interactive Onboarding Overlay (zero layout shift) */}
-                  {isTutorialOrder && (
-                    <div className="tutorial-float-banner" data-testid="gogo-tutorial-banner">
-                      <span className="tutorial-float-text">
-                        🧺{' '}
-                        {traySumCents < 400
-                          ? `Tap R2 (${formatRand(400 - traySumCents)} left)`
-                          : 'Now tap Give ✓!'}
-                      </span>
-                      <button
-                        type="button"
-                        className="tutorial-skip-btn"
-                        onClick={handleSkipTutorial}
-                      >
-                        Skip →
-                      </button>
-                    </div>
-                  )}
+                  <canvas
+                    ref={canvasRef}
+                    data-testid="stage-canvas"
+                    onPointerUp={handleStageCanvasTap}
+                  />
 
                   {/* Non-Reflowing Floating Hint Pill */}
-                  {hintText && !guidedRetryActive && (
+                  {hintText && !guidedRetryActive && tutorialStep === null && (
                     <div className="floating-hint-pill tabular-nums" role="status">
                       <span>💡 {hintText}</span>
                       <button
@@ -1186,6 +1446,20 @@ export function App() {
                         ✕
                       </button>
                     </div>
+                  )}
+
+                  {/* Active Animated Tutorial Coach Overlay */}
+                  {tutorialStep !== null && (
+                    <TutorialCoachOverlay
+                      step={tutorialStep}
+                      traySumCents={traySumCents}
+                      calmMode={settings.calmMode}
+                      canSpeak={canSpeak}
+                      getDropZoneRect={getDropZoneRect}
+                      onNext={handleTutorialNextCta}
+                      onSkip={handleSkipTutorial}
+                      onSpeak={speakText}
+                    />
                   )}
                 </div>
 
@@ -1199,7 +1473,8 @@ export function App() {
                 <OrderTicket
                   order={order}
                   nextOrder={nextOrder}
-                  grade={settings.grade}
+                  packedItems={packedItems}
+                  grade={tutorialStep !== null ? 'foundation' : settings.grade}
                   lang={lang}
                   autoShowTotal={autoShowTotal}
                   canSpeak={canSpeak}
@@ -1208,7 +1483,7 @@ export function App() {
                 />
               )}
 
-              {/* Single DOM instance: overlays Order Strip on mobile & desktop (zero reflow!) */}
+              {/* Zero-Shame Guided Retry Bridging Number Line (overlays Order Strip, zero reflow) */}
               {guidedRetryActive && order && (
                 <BridgingNumberLine
                   order={order}
@@ -1218,39 +1493,49 @@ export function App() {
               )}
             </div>
 
-            {/* Thumb-Zone Wooden & Brass Cash Drawer */}
-            <CurrencyTill
+            {/* Bottom Zone: 2-Step Draggable Tuckshop Shelf + Wooden Cash Till */}
+            <ShopWorkbench
+              order={order}
+              grade={tutorialStep !== null ? 'foundation' : settings.grade}
+              lang={lang}
+              activeTab={activeWorkbenchTab}
+              onChangeTab={setActiveWorkbenchTab}
+              packedItems={packedItems}
               visibleDenoms={visibleDenoms}
               tray={tray}
-              showSumHelper={settings.showSumHelper}
-              lang={lang}
+              showSumHelper={tutorialStep !== null ? true : settings.showSumHelper}
               guidedActive={guidedRetryActive}
-              disabled={phase !== 'playing' || handoverLocked}
+              disabled={phase !== 'playing' || handoverLocked || tutorialStep === 'complete'}
               calmMode={settings.calmMode}
+              tutorialHighlightSnackId={tutorialHighlightSnackId}
               tutorialHighlightDenom={tutorialHighlightDenom}
               tutorialHighlightGive={tutorialHighlightGive}
-              onAddDenom={handleAddDenom}
+              onStartDrag={startPointer}
+              onQuickTapSnack={itemId => handleServeSnack(itemId)}
+              onAddDenom={cents => handleAddDenom(cents)}
               onRemoveAt={handleRemoveAt}
               onUndo={handleUndo}
               onClear={handleClear}
               onGive={handleGiveChange}
             />
-          </div>
+          </main>
         )}
-      </main>
+      </div>
 
-      {/* Modals & Rituals */}
-      {showSettings && (
-        <SettingsSheet
-          isTitleScreen={isTitleHero}
-          showSumHelper={settings.showSumHelper}
-          calmMode={settings.calmMode}
-          muted={settings.muted}
-          musicEnabled={settings.musicEnabled}
-          lang={lang}
+      {/* Floating GPU-Accelerated Drag Ghost Sprite Layer */}
+      <DragGhostLayer activeDrag={activeDrag} />
+
+      {/* Unified ☰ Game Menu Drawer (Collapsed Mobile Navigation & Settings) */}
+      {showMenu && (
+        <UnifiedMenuDrawer
+          isTitleScreen={isTitleScreen}
+          profile={profile}
+          settings={settings}
+          dailyDate={dailyDate}
           isOnline={isOnline}
           pendingSyncCount={pendingSyncCount}
           activePerks={perks}
+          onUpdateSettings={updateSettings}
           onToggleSum={() => updateSettings({ showSumHelper: !settings.showSumHelper })}
           onToggleCalm={() => updateSettings({ calmMode: !settings.calmMode })}
           onToggleMute={() => updateSettings({ muted: !settings.muted })}
@@ -1259,31 +1544,24 @@ export function App() {
             updateSettings({ musicEnabled: !settings.musicEnabled });
           }}
           onChangeLang={language => updateSettings({ language })}
-          onOpenTitle={() => {
-            if (handoverTimerRef.current) {
-              window.clearTimeout(handoverTimerRef.current);
-              handoverTimerRef.current = null;
-            }
-            setHandoverLocked(false);
-            setOrder(null);
-            setNextOrder(null);
-            setTray([]);
-            setGuidedRetryActive(false);
-            setHintText(null);
-            sound.shutterRoll(false);
-            setPhase('title');
-          }}
-          onClose={() => setShowSettings(false)}
+          onStartTutorial={startInteractiveTutorial}
+          onStartDaily={() => pullShutterAndStartRun(true)}
+          onOpenCustomizer={() => setShowCustomizer(true)}
+          onOpenStickers={() => setShowStickers(true)}
+          onOpenTeacher={() => setShowTeacher(true)}
+          onOpenTitle={handleReturnToStart}
+          onClose={() => setShowMenu(false)}
         />
       )}
 
+      {/* Campaign Modals & Rituals */}
       {phase === 'gazette' && (
         <MorningGazetteModal
           event={campaignEvent}
           dayRentCents={dayRentCents}
           mode={settings.mode}
           isDailyChallenge={isDailyChallenge}
-          showTutorialHint={day === 1 && !profile.tutorialCompleted && !isDailyChallenge}
+          showTutorialHint={false}
           onBeginShift={handleRingMorningBell}
         />
       )}
@@ -1323,7 +1601,7 @@ export function App() {
           guidedCompletions={guidedCompletions}
           skills={skills}
           lang={lang}
-          onChangeSetup={() => setPhase('title')}
+          onChangeSetup={handleReturnToStart}
           onRetry={() => pullShutterAndStartRun(isDailyChallenge)}
         />
       )}
@@ -1355,17 +1633,13 @@ export function App() {
         />
       )}
 
-      {/* Non-intrusive Sticker Unlock Toast */}
+      {/* Celebratory Sticker Unlock Toast */}
       {stickerToast && (
         <div className="sticker-toast" role="status" aria-live="polite">
-          <span style={{ fontSize: '1.6rem' }}>{stickerToast.icon}</span>
+          <span className="sticker-toast-icon">{stickerToast.icon}</span>
           <div>
-            <div style={{ fontSize: '0.66rem', fontWeight: 800, textTransform: 'uppercase', color: '#b45309' }}>
-              Sticker Unlocked!
-            </div>
-            <div className="font-display" style={{ fontSize: '0.94rem', fontWeight: 700 }}>
-              {stickerToast.title}
-            </div>
+            <div className="sticker-toast-kicker">STICKER UNLOCKED!</div>
+            <div className="font-display sticker-toast-title">{stickerToast.title}</div>
           </div>
         </div>
       )}

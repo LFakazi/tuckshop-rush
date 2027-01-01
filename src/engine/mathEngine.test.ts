@@ -168,4 +168,80 @@ describe('Tuckshop Rush v2 Integer-Cents Math Engine', () => {
       prevName = ord.puppet.name;
     }
   });
+
+  it('validates 2-step order packing counts and rejects unrequested or excess snacks', async () => {
+    const {
+      canPlaceItemOnTray,
+      getRemainingItemCounts,
+      getVisibleShelfItems,
+      isOrderFullyPacked,
+    } = await import('./tutorialEngine');
+    const { createGogoTutorialOrder, ITEMS } = await import('./mathEngine');
+
+    const gogo = createGogoTutorialOrder(); // 1x vetkoek
+    expect(isOrderFullyPacked(gogo, [])).toBe(false);
+    expect(canPlaceItemOnTray(gogo, [], 'chips')).toEqual({ ok: false, reason: 'not_ordered' });
+    expect(canPlaceItemOnTray(gogo, [], 'vetkoek')).toEqual({ ok: true });
+    expect(canPlaceItemOnTray(gogo, ['vetkoek'], 'vetkoek')).toEqual({
+      ok: false,
+      reason: 'already_full',
+    });
+    expect(isOrderFullyPacked(gogo, ['vetkoek'])).toBe(true);
+    expect(getRemainingItemCounts(gogo, ['vetkoek'])).toEqual({});
+
+    // Ensure Foundation shelf always guarantees ordered items (even 7th item slush) are present
+    const slushOrder = {
+      ...gogo,
+      lines: [{ item: ITEMS.find(i => i.id === 'slush')!, qty: 2, unitPriceCents: 900 }],
+    };
+    const foundationShelf = getVisibleShelfItems('foundation', slushOrder);
+    expect(foundationShelf.length).toBe(6);
+    expect(foundationShelf.some(i => i.id === 'slush')).toBe(true);
+    expect(getVisibleShelfItems('senior', slushOrder).length).toBe(ITEMS.length);
+  });
+
+  it('advances through all 5 beats of the interactive coached tutorial cleanly', async () => {
+    const { advanceTutorialStep, getTutorialCoachMeta } = await import('./tutorialEngine');
+    let step = advanceTutorialStep('meet_customer', { type: 'CTA_NEXT' });
+    expect(step).toBe('drag_item');
+    expect(getTutorialCoachMeta(step, 0).dragFromTestId).toBe('shelf-item-vetkoek');
+
+    step = advanceTutorialStep(step, { type: 'SNACK_PACKED', isFullyPacked: true });
+    expect(step).toBe('take_payment');
+    expect(getTutorialCoachMeta(step, 0).showEquationBanner).toBe(true);
+
+    step = advanceTutorialStep(step, { type: 'CTA_NEXT' });
+    expect(step).toBe('drag_change');
+    expect(getTutorialCoachMeta(step, 200).dragFromTestId).toBe('denom-200');
+
+    // Halfway change stays in drag_change
+    expect(
+      advanceTutorialStep(step, {
+        type: 'CHANGE_UPDATED',
+        traySumCents: 200,
+        expectedChangeCents: 400,
+      })
+    ).toBe('drag_change');
+
+    // Exact R4 change advances to hand_over
+    step = advanceTutorialStep(step, {
+      type: 'CHANGE_UPDATED',
+      traySumCents: 400,
+      expectedChangeCents: 400,
+    });
+    expect(step).toBe('hand_over');
+    expect(getTutorialCoachMeta(step, 400).highlightTestId).toBe('btn-give');
+
+    // Removing a coin steps cleanly back to drag_change
+    expect(
+      advanceTutorialStep(step, {
+        type: 'CHANGE_UPDATED',
+        traySumCents: 200,
+        expectedChangeCents: 400,
+      })
+    ).toBe('drag_change');
+
+    step = advanceTutorialStep(step, { type: 'ORDER_HANDED_OVER' });
+    expect(step).toBe('complete');
+  });
 });

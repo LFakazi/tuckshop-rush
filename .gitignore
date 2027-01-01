@@ -8,6 +8,7 @@ client/dist/
 server/dist/
 
 # Local SQLite database
+data/
 server/data/*.sqlite
 server/data/*.sqlite-wal
 server/data/*.sqlite-shm

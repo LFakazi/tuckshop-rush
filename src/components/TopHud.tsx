@@ -9,6 +9,7 @@ interface TopHudProps {
   day: number;
   weekdayName: string;
   isTitleScreen: boolean;
+  isTutorialActive?: boolean;
   dayEarningsCents: number;
   dayRentCents: number;
   treasuryCents: number;
@@ -22,7 +23,7 @@ interface TopHudProps {
   isOnline: boolean;
   pendingSyncCount: number;
   activePerkCount: number;
-  onOpenSettings: () => void;
+  onOpenMenu: () => void;
 }
 
 export const TopHud: React.FC<TopHudProps> = ({
@@ -31,6 +32,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   day,
   weekdayName,
   isTitleScreen,
+  isTutorialActive = false,
   dayEarningsCents,
   dayRentCents,
   treasuryCents,
@@ -44,7 +46,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   isOnline,
   pendingSyncCount,
   activePerkCount,
-  onOpenSettings,
+  onOpenMenu,
 }) => {
   const dayPrefix = weekdayName.startsWith('Endless')
     ? ''
@@ -68,6 +70,13 @@ export const TopHud: React.FC<TopHudProps> = ({
             <h1 className="font-display brand-title-sm">{t(lang, 'app_title')}</h1>
             <span className="pill pill-amber hud-hide-xs">{gradeLabel}</span>
           </>
+        ) : isTutorialActive ? (
+          <>
+            <span className="hud-desktop-brand font-display">
+              🏪 {t(lang, 'app_title')}
+            </span>
+            <span className="hud-chip hud-tutorial-badge">🎓 Guided Tutorial</span>
+          </>
         ) : (
           <>
             <span className="hud-desktop-brand font-display">
@@ -81,7 +90,7 @@ export const TopHud: React.FC<TopHudProps> = ({
         )}
       </div>
 
-      {!isTitleScreen ? (
+      {!isTitleScreen && !isTutorialActive ? (
         <div className="hud-stats-inline tabular-nums">
           <div className="hud-chip hud-earnings" title="Day Earnings vs Daily Rent">
             <span className="hud-earn-text">
@@ -115,7 +124,7 @@ export const TopHud: React.FC<TopHudProps> = ({
           )}
 
           {activePerkCount > 0 && (
-            <span className="hud-chip hud-perks-badge hud-hide-sm" title="Active Perks (tap Settings)">
+            <span className="hud-chip hud-perks-badge hud-hide-sm" title="Active Perks (open Menu)">
               ✨{activePerkCount}
             </span>
           )}
@@ -137,13 +146,13 @@ export const TopHud: React.FC<TopHudProps> = ({
 
       <button
         type="button"
-        className="hud-settings-btn"
-        onClick={onOpenSettings}
-        data-testid="btn-open-settings"
-        aria-label="Open settings"
-        title="Settings, Audio, Calm Mode & Language"
+        className="hud-menu-btn"
+        onClick={onOpenMenu}
+        data-testid="btn-open-menu"
+        aria-label="Open tuckshop menu"
+        title="Menu: Tutorial, Customizer, Stickers, Class Hub & Settings"
       >
-        ⚙️
+        <span aria-hidden="true">☰</span>
       </button>
     </header>
   );

@@ -19,7 +19,7 @@ app.use(cors());
 app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'tuckshop-rush-v4', timestamp: new Date().toISOString() });
+  res.json({ ok: true, service: 'tuckshop-rush-v5', timestamp: new Date().toISOString() });
 });
 
 app.get('/api/profile/:learnerId', (req, res) => {
@@ -137,5 +137,5 @@ if (clientDist) {
 }
 
 app.listen(PORT, () => {
-  console.log(`Tuckshop Rush v4 full-stack server running on http://localhost:${PORT}`);
+  console.log(`Tuckshop Rush v5 full-stack server running on http://localhost:${PORT}`);
 });

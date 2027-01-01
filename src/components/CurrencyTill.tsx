@@ -1,6 +1,7 @@
 import React from 'react';
 import { formatRand } from '../engine/mathEngine';
 import type { LanguageCode } from '../engine/types';
+import type { DragPayload } from '../engine/usePointerDrag';
 import { t } from '../i18n/translations';
 import { CurrencyEmblem } from './CurrencyEmblem';
 
@@ -12,8 +13,10 @@ interface CurrencyTillProps {
   guidedActive: boolean;
   disabled: boolean;
   calmMode?: boolean;
+  needsPacking?: boolean;
   tutorialHighlightDenom?: number | null;
   tutorialHighlightGive?: boolean;
+  onStartDrag: (e: React.PointerEvent, payload: DragPayload) => void;
   onAddDenom: (cents: number) => void;
   onRemoveAt: (index: number) => void;
   onUndo: () => void;
@@ -41,8 +44,10 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
   guidedActive,
   disabled,
   calmMode = false,
+  needsPacking = false,
   tutorialHighlightDenom = null,
   tutorialHighlightGive = false,
+  onStartDrag,
   onAddDenom,
   onRemoveAt,
   onUndo,
@@ -54,7 +59,7 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
   const traySumCents = tray.reduce((a, b) => a + b, 0);
   const noteCols = Math.min(Math.max(notes.length, 1), 3);
 
-  const handleTapDenom = (denom: number) => {
+  const handleKeyboardDenom = (denom: number) => {
     if (!calmMode && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate(8);
     }
@@ -66,12 +71,12 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
       className="cash-drawer-dock cash-drawer-bezel"
       aria-label="South African Wooden Cash Register Drawer"
     >
-      {/* 1-Line Interactive Tray Bar */}
+      {/* 1-Line Interactive Change Mat Tray Bar */}
       <div className="drawer-tray-bar">
         <span className="drawer-tray-icon" aria-hidden="true">🪙</span>
         <div className="change-tray-rail" data-testid="change-tray">
           {tray.length === 0 ? (
-            <span className="tray-empty-hint">Tap coins &amp; notes below</span>
+            <span className="tray-empty-hint">Drag or tap coins &amp; notes ↑</span>
           ) : (
             tray.map((denom, idx) => {
               const isCoin = denom <= 500;
@@ -81,7 +86,7 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
                   type="button"
                   className={`tray-token ${isCoin ? `is-coin coin-${denom}` : `is-note note-${denom}`}`}
                   onClick={() => onRemoveAt(idx)}
-                  title="Tap to remove"
+                  title="Tap to return to till"
                   aria-label={`Remove ${formatRand(denom)}`}
                 >
                   {formatRand(denom)}
@@ -95,7 +100,7 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
         </span>
       </div>
 
-      {/* Single-Row Recessed Felt Coin Rail */}
+      {/* Single-Row Recessed Felt Coin Rail (Drag or Tap!) */}
       <div className="felt-well felt-coins-well">
         <div
           className="coins-rail"
@@ -109,9 +114,17 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
                 type="button"
                 disabled={disabled}
                 className={`money-btn coin-btn coin-${denom} ${spotlight ? 'tutorial-spotlight' : ''}`}
-                onClick={() => handleTapDenom(denom)}
+                onPointerDown={e =>
+                  onStartDrag(e, { kind: 'currency', denomCents: denom, isCoin: true })
+                }
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleKeyboardDenom(denom);
+                  }
+                }}
                 data-testid={`denom-${denom}`}
-                aria-label={`Add ${formatRand(denom)} coin`}
+                aria-label={`Drag or tap ${formatRand(denom)} coin`}
               >
                 <CurrencyEmblem denomCents={denom} />
                 <span className="coin-label tabular-nums">{formatRand(denom)}</span>
@@ -122,7 +135,7 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
         </div>
       </div>
 
-      {/* Compact 3-Column Spring-Clipped Banknote Grid */}
+      {/* Compact 3-Column Spring-Clipped Banknote Grid (Drag or Tap!) */}
       <div className="felt-well felt-notes-well">
         <div
           className="notes-grid"
@@ -136,9 +149,17 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
                 type="button"
                 disabled={disabled}
                 className={`money-btn note-btn note-${denom} ${spotlight ? 'tutorial-spotlight' : ''}`}
-                onClick={() => handleTapDenom(denom)}
+                onPointerDown={e =>
+                  onStartDrag(e, { kind: 'currency', denomCents: denom, isCoin: false })
+                }
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleKeyboardDenom(denom);
+                  }
+                }}
                 data-testid={`denom-${denom}`}
-                aria-label={`Add ${formatRand(denom)} banknote`}
+                aria-label={`Drag or tap ${formatRand(denom)} banknote`}
               >
                 <span className="note-clip-bar" aria-hidden="true" />
                 <span className="note-inner">
@@ -178,12 +199,12 @@ export const CurrencyTill: React.FC<CurrencyTillProps> = ({
           type="button"
           className={`btn btn-tactile btn-primary action-btn action-give ${
             tutorialHighlightGive ? 'tutorial-spotlight' : ''
-          }`}
+          } ${needsPacking ? 'is-needs-packing' : ''}`}
           onClick={onGive}
           disabled={disabled}
           data-testid="btn-give"
         >
-          {t(lang, 'btn_give')} ✓
+          {needsPacking ? '📦 Pack Order First' : `${t(lang, 'btn_give')} ✓`}
         </button>
       </div>
     </section>

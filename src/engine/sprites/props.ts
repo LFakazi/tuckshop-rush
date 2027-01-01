@@ -17,82 +17,202 @@ export interface PaperBagOptions {
   crimpedClosed: boolean;
 }
 
+export interface CounterDropZones {
+  counterY: number;
+  trayRect: { x: number; y: number; w: number; h: number };
+  matRect: { x: number; y: number; w: number; h: number };
+}
+
+export interface TrayAndMatOptions {
+  highlightZone?: 'none' | 'tray' | 'mat';
+  hoveringZone?: 'none' | 'tray' | 'mat';
+  trayEmpty?: boolean;
+  matEmpty?: boolean;
+  needsPacking?: boolean;
+  calm?: boolean;
+  elapsed?: number;
+}
+
 /**
- * Bevelled kiaat-wood serving tray under snacks + stitched emerald felt change mat.
- * Replaces the old empty cream pill on the counter.
+ * Single source of truth for counter Serving Tray and Emerald Felt Change Mat bounds,
+ * shared between rendering, drag-and-drop magnetic halos, and direct canvas hit-testing.
+ */
+export function getCounterDropZones(width: number, height: number): CounterDropZones {
+  const counterY = height * 0.7;
+  const trayX = Math.max(10, Math.min(24, width * 0.035));
+  const trayW = Math.min(194, Math.max(126, width * 0.41));
+  const trayY = counterY + 7;
+  const trayH = Math.max(30, Math.min(42, height - counterY - 14));
+
+  const registerLeft = width - 96;
+  const availRight = Math.max(76, registerLeft - (trayX + trayW) - 16);
+  const matW = Math.min(132, Math.max(76, availRight));
+  const matX = Math.max(trayX + trayW + 8, registerLeft - matW - 6);
+  const matY = counterY + 8;
+  const matH = Math.max(28, trayH - 2);
+
+  return {
+    counterY,
+    trayRect: { x: trayX, y: trayY, w: trayW, h: trayH },
+    matRect: { x: matX, y: matY, w: matW, h: matH },
+  };
+}
+
+/**
+ * Bevelled kiaat-wood serving tray under snacks + stitched emerald felt change mat,
+ * with interactive magnetic drop-zone halos for drag-and-drop feedback.
  */
 export function drawServingTrayAndMat(
   ctx: CanvasRenderingContext2D,
   counterY: number,
   width: number,
-  isVipPerk: boolean
+  height: number,
+  isVipPerk: boolean,
+  opts: TrayAndMatOptions = {}
 ) {
-  // Left snack serving tray
-  const trayX = Math.max(12, Math.min(26, width * 0.04));
-  const trayW = Math.min(186, Math.max(132, width * 0.43));
-  const trayY = counterY + 5;
-  const trayH = 26;
+  const {
+    highlightZone = 'none',
+    hoveringZone = 'none',
+    trayEmpty = false,
+    matEmpty = false,
+    needsPacking = false,
+    calm = false,
+    elapsed = 0,
+  } = opts;
+
+  const { trayRect, matRect } = getCounterDropZones(width, height);
+  const trayX = trayRect.x;
+  const trayY = counterY + (trayRect.y - height * 0.7);
+  const trayW = trayRect.w;
+  const trayH = trayRect.h;
+
+  const pulse = calm ? 0.65 : 0.55 + Math.sin(elapsed * 6.5) * 0.45;
+  const trayActive = highlightZone === 'tray' || (needsPacking && trayEmpty);
+  const trayHover = hoveringZone === 'tray';
 
   ctx.save();
-  // Tray shadow
-  ctx.fillStyle = 'rgba(30, 27, 24, 0.28)';
+
+  // Magnetic halo behind wooden serving tray
+  if (trayActive || trayHover) {
+    ctx.save();
+    ctx.strokeStyle = trayHover ? '#10b981' : '#facc15';
+    ctx.fillStyle = trayHover
+      ? 'rgba(16, 185, 129, 0.28)'
+      : `rgba(250, 204, 21, ${0.14 + pulse * 0.14})`;
+    ctx.lineWidth = trayHover ? 3.2 : 2.2;
+    ctx.setLineDash(trayHover ? [] : [6, 4]);
+    ctx.beginPath();
+    ctx.roundRect(trayX - 5, trayY - 5, trayW + 10, trayH + 10, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Soft ambient-occlusion shadow beneath tray
+  ctx.fillStyle = 'rgba(28, 16, 8, 0.34)';
   ctx.beginPath();
-  ctx.roundRect(trayX + 2, trayY + 3, trayW, trayH, 8);
+  ctx.roundRect(trayX + 2, trayY + 4, trayW, trayH, 9);
   ctx.fill();
 
-  // Tray body
+  // Tray bevelled wood body
   const trayGrad = ctx.createLinearGradient(trayX, trayY, trayX, trayY + trayH);
   if (isVipPerk) {
     trayGrad.addColorStop(0, '#fef08a');
-    trayGrad.addColorStop(1, '#ca8a04');
+    trayGrad.addColorStop(0.5, '#eab308');
+    trayGrad.addColorStop(1, '#a16207');
   } else {
     trayGrad.addColorStop(0, '#fde68a');
-    trayGrad.addColorStop(1, '#d97706');
+    trayGrad.addColorStop(0.45, '#d97706');
+    trayGrad.addColorStop(1, '#92400e');
   }
   ctx.fillStyle = trayGrad;
-  ctx.strokeStyle = isVipPerk ? '#854d0e' : '#451a03';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = trayHover ? '#059669' : isVipPerk ? '#713f12' : '#451a03';
+  ctx.lineWidth = trayHover ? 2.8 : 2.2;
   ctx.beginPath();
-  ctx.roundRect(trayX, trayY, trayW, trayH, 8);
+  ctx.roundRect(trayX, trayY, trayW, trayH, 9);
   ctx.fill();
   ctx.stroke();
 
-  // Recessed inner liner
-  ctx.fillStyle = isVipPerk ? '#fef9c3' : '#fff7ed';
-  ctx.strokeStyle = isVipPerk ? '#ca8a04' : '#b45309';
-  ctx.lineWidth = 1.2;
+  // Recessed cream parchment liner
+  ctx.fillStyle = trayHover ? '#ecfdf5' : isVipPerk ? '#fef9c3' : '#fff7ed';
+  ctx.strokeStyle = trayHover ? '#10b981' : isVipPerk ? '#ca8a04' : '#b45309';
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.roundRect(trayX + 6, trayY + 5, trayW - 12, trayH - 10, 5);
+  ctx.roundRect(trayX + 6, trayY + 5, trayW - 12, trayH - 10, 6);
   ctx.fill();
   ctx.stroke();
+
+  // Empty prompt text when Step 1 needs snacks
+  if (trayEmpty && (needsPacking || trayHover)) {
+    ctx.fillStyle = trayHover ? '#047857' : '#92400e';
+    ctx.font = `800 ${width < 400 ? 9 : 10}px Fredoka, Inter, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      trayHover ? '✓ DROP SNACK!' : '⬇ SERVING TRAY',
+      trayX + trayW / 2,
+      trayY + trayH / 2 + 0.5,
+      trayW - 18
+    );
+  }
 
   // Brass corner pins
-  ctx.fillStyle = '#fbbf24';
+  ctx.fillStyle = '#fde047';
   ctx.strokeStyle = '#78350f';
   ctx.lineWidth = 0.8;
   for (const [px, py] of [
-    [trayX + 4, trayY + 4],
-    [trayX + trayW - 4, trayY + 4],
-    [trayX + 4, trayY + trayH - 4],
-    [trayX + trayW - 4, trayY + trayH - 4],
+    [trayX + 4.5, trayY + 4.5],
+    [trayX + trayW - 4.5, trayY + 4.5],
+    [trayX + 4.5, trayY + trayH - 4.5],
+    [trayX + trayW - 4.5, trayY + trayH - 4.5],
   ]) {
     ctx.beginPath();
-    ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+    ctx.arc(px, py, 1.9, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
 
   // Right stitched dark-emerald felt change mat beside the register
-  const matW = Math.min(108, Math.max(76, width * 0.24));
-  const matX = Math.max(trayX + trayW + 10, width - 98 - matW - 8);
-  if (matX + matW < width - 70) {
-    const matY = counterY + 7;
-    const matH = 22;
-    ctx.fillStyle = '#065f46';
-    ctx.strokeStyle = '#022c22';
+  const matX = matRect.x;
+  const matW = matRect.w;
+  const matY = counterY + (matRect.y - height * 0.7);
+  const matH = matRect.h;
+
+  if (matX + matW < width - 68) {
+    const matActive = highlightZone === 'mat';
+    const matHover = hoveringZone === 'mat';
+
+    if (matActive || matHover) {
+      ctx.save();
+      ctx.strokeStyle = matHover ? '#34d399' : '#fde047';
+      ctx.fillStyle = matHover
+        ? 'rgba(52, 211, 153, 0.3)'
+        : `rgba(250, 204, 21, ${0.14 + pulse * 0.14})`;
+      ctx.lineWidth = matHover ? 3.2 : 2.2;
+      ctx.setLineDash(matHover ? [] : [5, 4]);
+      ctx.beginPath();
+      ctx.roundRect(matX - 5, matY - 5, matW + 10, matH + 10, 11);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Soft mat shadow
+    ctx.fillStyle = 'rgba(28, 16, 8, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(matX + 1.5, matY + 3, matW, matH, 8);
+    ctx.fill();
+
+    const matGrad = ctx.createLinearGradient(matX, matY, matX, matY + matH);
+    matGrad.addColorStop(0, matHover ? '#059669' : '#047857');
+    matGrad.addColorStop(1, '#064e3b');
+    ctx.fillStyle = matGrad;
+    ctx.strokeStyle = matHover ? '#6ee7b7' : '#022c22';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(matX, matY, matW, matH, 7);
+    ctx.roundRect(matX, matY, matW, matH, 8);
     ctx.fill();
     ctx.stroke();
 
@@ -100,9 +220,22 @@ export function drawServingTrayAndMat(
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 2.5]);
     ctx.beginPath();
-    ctx.roundRect(matX + 4, matY + 3.5, matW - 8, matH - 7, 4);
+    ctx.roundRect(matX + 4, matY + 3.5, matW - 8, matH - 7, 5);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    if (matEmpty && (!needsPacking || matHover || matActive)) {
+      ctx.fillStyle = matHover ? '#ecfdf5' : '#a7f3d0';
+      ctx.font = `800 ${width < 400 ? 8.5 : 9.5}px Fredoka, Inter, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        matHover ? '✓ DROP!' : '🪙 CHANGE',
+        matX + matW / 2,
+        matY + matH / 2 + 0.5,
+        matW - 12
+      );
+    }
   }
 
   ctx.restore();
@@ -124,6 +257,13 @@ export function drawAnimatedRegister(
   const slidePx = Math.max(0, Math.min(1, drawerOpen)) * 16;
 
   ctx.save();
+
+  // Warm grounded counter contact shadow under register
+  ctx.fillStyle = 'rgba(28, 16, 8, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(rx + 36, ry + 43 + slidePx * 0.35, 40, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
   ctx.translate(rx + 36, ry + 20 + dance);
   ctx.scale(1 + bounce, 1 - bounce);
   ctx.translate(-(rx + 36), -(ry + 20));
@@ -154,6 +294,7 @@ export function drawAnimatedRegister(
   // Register upper brass-trimmed slate chassis
   const bodyGrad = ctx.createLinearGradient(rx, ry, rx, ry + 34);
   bodyGrad.addColorStop(0, '#475569');
+  bodyGrad.addColorStop(0.6, '#334155');
   bodyGrad.addColorStop(1, '#1e293b');
   ctx.fillStyle = bodyGrad;
   ctx.strokeStyle = '#1e1b18';
@@ -163,11 +304,13 @@ export function drawAnimatedRegister(
   ctx.fill();
   ctx.stroke();
 
-  // Top brass trim strip
+  // Top brass trim strip + subtle bevel highlight
   ctx.fillStyle = '#fbbf24';
   ctx.fillRect(rx + 5, ry + 2.5, 62, 2.5);
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(rx + 8, ry + 2.5, 24, 1.1);
 
-  // Digital Rand screen
+  // Digital Rand screen with glass sheen
   ctx.fillStyle = mult >= 3 && !calm ? '#fde047' : '#10b981';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 1.5;
@@ -175,6 +318,8 @@ export function drawAnimatedRegister(
   ctx.roundRect(rx + 7, ry + 6.5, 58, 13.5, 3);
   ctx.fill();
   ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(rx + 8.5, ry + 7.5, 55, 4.5);
 
   ctx.fillStyle = '#052e16';
   ctx.font = '800 9.5px Fredoka, Inter, sans-serif';

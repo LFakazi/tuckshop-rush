@@ -173,7 +173,7 @@ export function getShiftDurationSeconds(
   perks: string[]
 ): number {
   if (mode === 'cozy') return 0; // Untimed Daylight Sun Arc
-  const base = grade === 'senior' ? 55 : 60;
+  const base = grade === 'senior' ? 70 : 75;
   return base + (perks.includes('second_wind') ? 12 : 0);
 }
 

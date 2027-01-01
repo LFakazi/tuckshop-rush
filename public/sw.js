@@ -1,5 +1,17 @@
-const CACHE_NAME = 'tuckshop-rush-v4-shell';
-const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
+const CACHE_NAME = 'tuckshop-rush-v5-shell';
+const CORE_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icons/icon-192.svg',
+  '/icons/icon-512.svg',
+  '/art/title_hero.jpg',
+  '/art/bg_highveld.jpg',
+  '/art/bg_soweto.jpg',
+  '/art/bg_bokaap.jpg',
+  '/art/bg_durban.jpg',
+  '/art/wood_counter.jpg',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

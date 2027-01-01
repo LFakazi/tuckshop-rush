@@ -1,13 +1,15 @@
 import { computeHandoverProgress } from './handover';
 import { formatRand } from './mathEngine';
+import { drawCoverImage, getArtImage, preloadCoreArt } from './sprites/assetLoader';
 import { drawArticulatedPuppet, type ArmPose } from './sprites/characters';
 import { blitCelBanknote, blitCelCoin } from './sprites/currency';
 import {
   drawAnimatedRegister,
   drawPaperBag,
   drawServingTrayAndMat,
+  getCounterDropZones,
 } from './sprites/props';
-import { blitCelSnack, WARM_SNACK_IDS } from './sprites/snacks';
+import { blitCelSnack } from './sprites/snacks';
 import { SpriteAtlasCache } from './sprites/spriteCache';
 import type {
   CustomerOrder,
@@ -50,6 +52,14 @@ interface CounterSnack {
   scaleX: number;
   scaleY: number;
   landed: boolean;
+}
+
+interface RejectedSnack {
+  itemId: string;
+  x: number;
+  y: number;
+  t: number;
+  duration: number;
 }
 
 interface FlyingCurrency {
@@ -111,6 +121,7 @@ export interface StageSyncState {
   mode: ShiftMode;
   calmMode: boolean;
   guidedRetryActive: boolean;
+  needsPacking?: boolean;
   dayEarningsCents: number;
   dayRentCents: number;
   comboMultiplier: number;
@@ -141,6 +152,7 @@ export class ShopStageEngine {
     mode: 'cozy',
     calmMode: false,
     guidedRetryActive: false,
+    needsPacking: true,
     dayEarningsCents: 0,
     dayRentCents: 5500,
     comboMultiplier: 1,
@@ -165,10 +177,13 @@ export class ShopStageEngine {
   private shutterProgress = 1; // 1 = fully closed (title), 0 = fully open (playing)
   private visualCuePill: { text: string; color: string; life: number } | null = null;
   private activeHandover: ActiveHandover | null = null;
+  private dragHighlightZone: 'none' | 'tray' | 'mat' = 'none';
+  private dragHovering = false;
 
   private particles: Particle[] = [];
   private floaters: Floater[] = [];
   private counterSnacks: CounterSnack[] = [];
+  private rejectedSnacks: RejectedSnack[] = [];
   private flyingCurrency: FlyingCurrency[] = [];
   private returningTokens: ReturningToken[] = [];
   private departing: DepartingCustomer[] = [];
@@ -196,6 +211,7 @@ export class ShopStageEngine {
     if (!context) throw new Error('Canvas 2D context unavailable');
     this.ctx = context;
     this.shutterProgress = startOpen ? 0 : 1;
+    preloadCoreArt(this.state.equipped.theme);
   }
 
   public start() {
@@ -227,6 +243,10 @@ export class ShopStageEngine {
     this.spriteCache.clear();
   }
 
+  private getCounterY() {
+    return this.height * 0.7;
+  }
+
   public resize() {
     const parent = this.canvas.parentElement;
     if (!parent) return;
@@ -238,37 +258,36 @@ export class ShopStageEngine {
     this.canvas.width = Math.floor(this.width * dpr);
     this.canvas.height = Math.floor(this.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Keep customer centered cleanly with breathing room from shelf & register
+    // Keep customer framed nicely between left pillar and right chalkboard/register
     this.customerTargetX = Math.max(
       this.width * 0.34,
-      Math.min(this.width * 0.44, this.width - 175)
+      Math.min(this.width * 0.44, this.width - 172)
     );
     this.repositionCounterSnacks();
     this.repositionCurrency();
   }
 
+  private getSnackSlot(idx: number, total: number) {
+    const { trayRect } = getCounterDropZones(this.width, this.height);
+    const cols = Math.min(Math.max(total, 1), 5);
+    const trayLeft = trayRect.x + 20;
+    const trayInnerW = Math.max(58, trayRect.w - 40);
+    const spacing = cols > 1 ? Math.min(30, trayInnerW / (cols - 0.15)) : 0;
+    const row = Math.floor(idx / 5);
+    const col = idx % 5;
+    return {
+      x: cols === 1 ? trayRect.x + trayRect.w / 2 : trayLeft + col * spacing + row * 10,
+      y: trayRect.y + trayRect.h * 0.5 - 3 - row * 13,
+    };
+  }
+
   private repositionCounterSnacks() {
     if (this.counterSnacks.length === 0) return;
     const count = this.counterSnacks.length;
-    const trayX = Math.max(12, Math.min(26, this.width * 0.04));
-    const trayW = Math.min(186, Math.max(132, this.width * 0.43));
-    const trayLeft = trayX + 20;
-    const trayInnerW = Math.max(60, trayW - 38);
-    const cols = Math.min(count, 5);
-    const spacing = cols > 1 ? Math.min(30, trayInnerW / (cols - 0.1)) : 0;
-    const counterY = this.height * 0.72;
-    const shelfOriginX = (this.state.grade === 'senior' ? Math.max(106, this.width * 0.19) : 80) + 46;
-    const shelfOriginY = this.height * 0.47;
-
     this.counterSnacks.forEach((sn, idx) => {
-      const row = Math.floor(idx / 5);
-      const col = idx % 5;
-      sn.targetX = cols === 1 ? trayX + trayW / 2 : trayLeft + col * spacing + row * 12;
-      sn.targetY = counterY + 12 - row * 14;
-      if (!sn.landed) {
-        sn.startX = shelfOriginX;
-        sn.startY = shelfOriginY;
-      }
+      const slot = this.getSnackSlot(idx, count);
+      sn.targetX = slot.x;
+      sn.targetY = slot.y;
     });
   }
 
@@ -282,11 +301,16 @@ export class ShopStageEngine {
 
   public sync(next: StageSyncState) {
     const prevOrderId = this.state.order?.id;
+    const prevTheme = this.state.equipped.theme;
     const enteringTitle = next.phase === 'title' && this.state.phase !== 'title';
     this.state = next;
+    if (next.equipped.theme !== prevTheme) {
+      preloadCoreArt(next.equipped.theme);
+    }
     if (next.phase === 'title' || !next.order) {
       this.activeHandover = null;
       this.counterSnacks = [];
+      this.rejectedSnacks = [];
       this.flyingCurrency = [];
       this.returningTokens = [];
       this.departing = [];
@@ -295,7 +319,11 @@ export class ShopStageEngine {
       return;
     }
     if (next.order.id !== prevOrderId) {
-      this.onNewOrder(next.order);
+      this.onNewOrder();
+    }
+    // Open the wooden register drawer proactively once snacks are packed and Step 2 begins
+    if (next.phase === 'playing' && next.needsPacking === false && !this.activeHandover) {
+      this.drawerOpenTarget = 0.85;
     }
   }
 
@@ -313,102 +341,195 @@ export class ShopStageEngine {
     this.drawerOpenTarget = 0;
   }
 
-  private onNewOrder(order: CustomerOrder) {
+  private onNewOrder() {
     if (this.activeHandover) {
       this.finalizeActiveHandover();
     }
     this.customerX = -85;
     this.customerSquash = 1;
     this.delightedTimer = 0;
+    this.counterSnacks = [];
+    this.rejectedSnacks = [];
     this.flyingCurrency = [];
     this.returningTokens = [];
     this.drawerOpenTarget = 0;
-    this.buildCounterSnacks(order);
   }
 
-  private buildCounterSnacks(order: CustomerOrder) {
+  public setDragHighlight(zone: 'none' | 'tray' | 'mat', hovering: boolean) {
+    this.dragHighlightZone = zone;
+    this.dragHovering = hovering;
+  }
+
+  public getDropZoneClientRect(zone: 'tray' | 'mat'): { x: number; y: number; w: number; h: number } | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const { trayRect, matRect } = getCounterDropZones(this.width, this.height);
+    const local = zone === 'tray' ? trayRect : matRect;
+    const scaleX = rect.width / this.width;
+    const scaleY = rect.height / this.height;
+    return {
+      x: rect.left + local.x * scaleX,
+      y: rect.top + local.y * scaleY,
+      w: local.w * scaleX,
+      h: local.h * scaleY,
+    };
+  }
+
+  private clientToLocal(pos: { x: number; y: number }) {
+    const rect = this.canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 ? this.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? this.height / rect.height : 1;
+    return {
+      x: (pos.x - rect.left) * scaleX,
+      y: (pos.y - rect.top) * scaleY,
+    };
+  }
+
+  /**
+   * Places a learner-dragged or tapped snack onto the wooden counter serving tray.
+   */
+  public placeSnackOnTray(itemId: string, dropClientPos?: { x: number; y: number }) {
+    const idx = this.counterSnacks.length;
+    const nextTotal = idx + 1;
+    const slot = this.getSnackSlot(idx, nextTotal);
+
+    let startX = this.width * 0.3;
+    let startY = this.height + 24;
+    let duration = 0.28;
+
+    if (dropClientPos) {
+      const local = this.clientToLocal(dropClientPos);
+      startX = Math.max(16, Math.min(this.width - 16, local.x));
+      startY = Math.max(24, Math.min(this.height - 6, local.y - 12));
+      duration = 0.14;
+    }
+
+    this.counterSnacks.push({
+      itemId,
+      startX,
+      startY,
+      targetX: slot.x,
+      targetY: slot.y,
+      t: this.state.calmMode ? 1 : 0,
+      duration,
+      delay: 0,
+      scaleX: this.state.calmMode ? 1 : 1.18,
+      scaleY: this.state.calmMode ? 1 : 0.84,
+      landed: this.state.calmMode,
+    });
+    this.repositionCounterSnacks();
+
+    if (!this.state.calmMode) {
+      this.spawnBurst(slot.x, slot.y - 4, '#fde047', 6);
+    }
+  }
+
+  public removeSnackAt(index: number) {
+    if (index < 0 || index >= this.counterSnacks.length) return;
+    this.counterSnacks.splice(index, 1);
+    this.repositionCounterSnacks();
+  }
+
+  public clearCounterSnacks() {
     this.counterSnacks = [];
-    const itemsFlat: string[] = [];
-    for (const line of order.lines) {
-      const visibleCount = Math.min(line.qty, 6);
-      for (let i = 0; i < visibleCount; i++) {
-        itemsFlat.push(line.item.id);
+  }
+
+  public rejectWrongSnack(itemId: string, msg: string, dropClientPos?: { x: number; y: number }) {
+    const { trayRect } = getCounterDropZones(this.width, this.height);
+    const local = dropClientPos
+      ? this.clientToLocal(dropClientPos)
+      : { x: trayRect.x + trayRect.w / 2, y: trayRect.y };
+
+    this.rejectedSnacks.push({
+      itemId,
+      x: Math.max(28, Math.min(this.width - 28, local.x)),
+      y: Math.max(36, Math.min(this.height - 16, local.y)),
+      t: 0,
+      duration: 0.42,
+    });
+
+    this.visualCuePill = {
+      text: msg,
+      color: '#d97706',
+      life: 1.45,
+    };
+  }
+
+  /**
+   * Direct hit-testing on placed counter snacks & currency tokens so learners can tap
+   * directly on the counter to return an item or coin back to the shelf/till.
+   */
+  public hitTestCounterToken(
+    clientX: number,
+    clientY: number
+  ): { kind: 'snack'; index: number } | { kind: 'currency'; index: number } | null {
+    const { x, y } = this.clientToLocal({ x: clientX, y: clientY });
+    for (let i = this.flyingCurrency.length - 1; i >= 0; i--) {
+      const tok = this.flyingCurrency[i];
+      if (Math.hypot(x - tok.targetX, y - tok.targetY) <= 18) {
+        return { kind: 'currency', index: i };
       }
     }
-    const maxDisplay = itemsFlat.slice(0, 8);
-    const trayLeft = Math.max(12, Math.min(26, this.width * 0.04)) + 20;
-    const trayInnerW = Math.min(186, Math.max(132, this.width * 0.43)) - 38;
-    const spacing = Math.min(30, trayInnerW / Math.max(1, Math.min(maxDisplay.length, 5)));
-    const counterY = this.height * 0.72;
-    const shelfOriginX = (this.state.grade === 'senior' ? Math.max(106, this.width * 0.19) : 80) + 46;
-    const shelfOriginY = this.height * 0.47;
-    const ovenOriginX = 45;
-    const ovenOriginY = this.height * 0.56;
-    const hasOven = this.state.activePerks.includes('hot_oven');
-
-    maxDisplay.forEach((itemId, idx) => {
-      const row = Math.floor(idx / 5);
-      const col = idx % 5;
-      const fromOven = hasOven && WARM_SNACK_IDS.has(itemId);
-      const targetX = trayLeft + col * spacing + row * 12;
-      const targetY = counterY + 12 - row * 14;
-      this.counterSnacks.push({
-        itemId,
-        startX: fromOven ? ovenOriginX : shelfOriginX,
-        startY: fromOven ? ovenOriginY : shelfOriginY,
-        targetX,
-        targetY,
-        t: this.state.calmMode ? 1 : 0,
-        duration: 0.34,
-        delay: this.state.calmMode ? 0 : idx * 0.06,
-        scaleX: 1,
-        scaleY: 1,
-        landed: this.state.calmMode,
-      });
-    });
+    for (let i = this.counterSnacks.length - 1; i >= 0; i--) {
+      const sn = this.counterSnacks[i];
+      if (Math.hypot(x - sn.targetX, y - sn.targetY) <= 20) {
+        return { kind: 'snack', index: i };
+      }
+    }
+    return null;
   }
 
   private getDrawerMouth() {
-    const counterY = this.height * 0.72;
+    const counterY = this.getCounterY();
     return { x: this.width - 76, y: counterY + 2 };
   }
 
   private getChangeMatSlot(index: number) {
-    const trayX = Math.max(12, Math.min(26, this.width * 0.04));
-    const trayW = Math.min(186, Math.max(132, this.width * 0.43));
-    const matW = Math.min(108, Math.max(76, this.width * 0.24));
-    const matX = Math.max(trayX + trayW + 10, this.width - 98 - matW - 8);
+    const { matRect } = getCounterDropZones(this.width, this.height);
     const col = index % 5;
     const row = Math.floor(index / 5);
-    const counterY = this.height * 0.72;
     return {
-      x: matX + 16 + col * Math.min(18, (matW - 28) / 4),
-      y: counterY + 16 + Math.min(1, row) * 6,
+      x: matRect.x + 16 + col * Math.min(20, Math.max(11, (matRect.w - 30) / 4)),
+      y: matRect.y + 12 + Math.min(1, row) * 9,
     };
   }
 
-  public tossCurrency(denomCents: number) {
+  public tossCurrency(denomCents: number, dropClientPos?: { x: number; y: number }) {
     const isCoin = denomCents <= 500;
     const count = this.flyingCurrency.length;
     const mouth = this.getDrawerMouth();
     const slot = this.getChangeMatSlot(count);
     this.drawerOpenTarget = 1;
 
+    let startX = mouth.x;
+    let startY = mouth.y;
+    let duration = isCoin ? 0.3 : 0.24;
+
+    if (dropClientPos) {
+      const local = this.clientToLocal(dropClientPos);
+      startX = Math.max(16, Math.min(this.width - 16, local.x));
+      startY = Math.max(20, Math.min(this.height - 6, local.y - 8));
+      duration = 0.14;
+    }
+
     this.flyingCurrency.push({
       denomCents,
       isCoin,
-      startX: mouth.x,
-      startY: mouth.y,
+      startX,
+      startY,
       targetX: slot.x,
       targetY: slot.y,
       t: this.state.calmMode ? 1 : 0,
-      duration: isCoin ? 0.32 : 0.25,
+      duration,
       rotation: isCoin ? 0 : (Math.random() - 0.5) * 0.14,
       settled: this.state.calmMode,
       bouncePhase: 0,
     });
     if (this.flyingCurrency.length > 14) {
       this.flyingCurrency.shift();
+    }
+    if (!this.state.calmMode && dropClientPos) {
+      this.spawnBurst(slot.x, slot.y - 2, '#6ee7b7', 5);
     }
   }
 
@@ -706,7 +827,7 @@ export class ShopStageEngine {
       ctx.restore();
     }
 
-    const counterY = h * 0.72;
+    const counterY = this.getCounterY();
     let activeHandoverProgress = null;
     if (this.activeHandover) {
       this.activeHandover.elapsedMs += dt * 1000;
@@ -768,10 +889,10 @@ export class ShopStageEngine {
       this.state.nextOrder
     ) {
       ctx.save();
-      ctx.globalAlpha = 0.62;
+      ctx.globalAlpha = 0.68;
       drawArticulatedPuppet(ctx, {
         puppet: this.state.nextOrder.puppet,
-        cx: 44,
+        cx: 48,
         baseY: counterY,
         scale: 0.72,
         expr: 'neutral',
@@ -829,16 +950,20 @@ export class ShopStageEngine {
       });
       ctx.restore();
 
-      // In-World Speech Bubble (only after customer arrives & departing customer clears)
+      // In-World Speech Bubble (hidden during tutorial where Gogo coach card speaks, and clear of face/chalkboard)
       if (
         !this.activeHandover &&
+        !activeOrder.isTutorial &&
         !hasDepartingNearWindow &&
         cx >= this.customerTargetX - 24 &&
         this.state.banterLine &&
         this.shutterProgress < 0.25 &&
         !this.state.guidedRetryActive
       ) {
-        this.drawSpeechBubble(ctx, cx + 32, cy - 92, this.state.banterLine, '#ffffff', '#1e1b18');
+        const isNarrow = w < 430;
+        const bubbleX = cx + (isNarrow ? 34 : 30);
+        const bubbleY = isNarrow ? Math.max(66, cy - 78) : cy - 92;
+        this.drawSpeechBubble(ctx, bubbleX, bubbleY, this.state.banterLine, '#ffffff', '#1e1b18');
       }
 
       // Colorblind-safe Patience Bar
@@ -851,13 +976,30 @@ export class ShopStageEngine {
       }
     }
 
-    // 9. Wooden Counter Foreground
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(0, counterY, w, h - counterY);
-    ctx.fillStyle = '#d97706';
-    ctx.fillRect(0, counterY, w, 12);
-    ctx.fillStyle = '#92400e';
-    ctx.fillRect(0, counterY + 12, w, 3);
+    // 9. Hand-Painted Kiaat Wooden Counter Foreground
+    const woodImg = getArtImage('wood_counter');
+    if (woodImg) {
+      ctx.save();
+      drawCoverImage(ctx, woodImg, 0, counterY, w, h - counterY, 0.5);
+      // Warm sunlit top counter rim highlight & gentle front vignette
+      const sheen = ctx.createLinearGradient(0, counterY, 0, h);
+      sheen.addColorStop(0, 'rgba(254, 240, 138, 0.28)');
+      sheen.addColorStop(0.24, 'rgba(254, 240, 138, 0)');
+      sheen.addColorStop(1, 'rgba(28, 16, 8, 0.28)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(0, counterY, w, h - counterY);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(0, counterY, w, h - counterY);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(0, counterY, w, 12);
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(0, counterY + 12, w, 3);
+    }
+    // Crisp dark ink counter lip + warm bevel line
+    ctx.fillStyle = 'rgba(254, 243, 199, 0.48)';
+    ctx.fillRect(0, counterY + 2, w, 2.5);
     ctx.strokeStyle = '#1e1b18';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -865,8 +1007,33 @@ export class ShopStageEngine {
     ctx.lineTo(w, counterY);
     ctx.stroke();
 
-    // Bevelled wooden Serving Tray + stitched emerald felt Change Mat
-    drawServingTrayAndMat(ctx, counterY, w, this.state.activePerks.includes('golden_vip'));
+    // Bevelled wooden Serving Tray + stitched emerald felt Change Mat with magnetic drop halos
+    const activeHighlightZone =
+      this.dragHighlightZone !== 'none'
+        ? this.dragHighlightZone
+        : this.state.phase === 'playing' && this.state.order && !this.activeHandover
+          ? this.state.needsPacking
+            ? 'tray'
+            : this.flyingCurrency.length === 0
+              ? 'mat'
+              : 'none'
+          : 'none';
+    drawServingTrayAndMat(
+      ctx,
+      counterY,
+      w,
+      h,
+      this.state.activePerks.includes('golden_vip'),
+      {
+        highlightZone: activeHighlightZone,
+        hoveringZone: this.dragHovering ? this.dragHighlightZone : 'none',
+        trayEmpty: this.counterSnacks.length === 0,
+        matEmpty: this.flyingCurrency.length === 0,
+        needsPacking: Boolean(this.state.needsPacking),
+        calm,
+        elapsed: this.elapsed,
+      }
+    );
 
     // Counter Companion (Spaza Cat / King Protea)
     this.drawCounterCompanion(ctx, w, counterY, calm, mult);
@@ -1008,8 +1175,73 @@ export class ShopStageEngine {
     isSunset: boolean
   ) {
     const theme = this.state.equipped.theme;
-    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.45);
+    const counterY = this.getCounterY();
+    const bgImg = getArtImage(theme);
 
+    if (bgImg) {
+      drawCoverImage(ctx, bgImg, 0, 0, w, counterY + 8, 0.45);
+
+      // Subtle atmospheric lighting glaze so weather & fever states feel alive over the painted art
+      if (isSunset || this.state.weather === 'golden_market') {
+        const glaze = ctx.createLinearGradient(0, 0, 0, counterY);
+        glaze.addColorStop(0, 'rgba(251, 146, 60, 0.32)');
+        glaze.addColorStop(1, 'rgba(253, 224, 71, 0.16)');
+        ctx.fillStyle = glaze;
+        ctx.fillRect(0, 0, w, counterY + 6);
+      } else if (this.state.weather === 'rain') {
+        ctx.fillStyle = 'rgba(51, 65, 85, 0.34)';
+        ctx.fillRect(0, 0, w, counterY + 6);
+      } else if (!calm && mult >= 5 && this.state.phase === 'playing') {
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.18)';
+        ctx.fillRect(0, 0, w, counterY + 6);
+      }
+
+      // Soft warm shadow cast downward from awning scallops for storybook depth
+      const awningShadow = ctx.createLinearGradient(0, 18, 0, 56);
+      awningShadow.addColorStop(0, 'rgba(30, 16, 6, 0.24)');
+      awningShadow.addColorStop(1, 'rgba(30, 16, 6, 0)');
+      ctx.fillStyle = awningShadow;
+      ctx.fillRect(0, 18, w, 38);
+
+      // Subtle foreground warmth behind counter so customer puppets pop crisply
+      const lowerWarmth = ctx.createLinearGradient(0, counterY - 52, 0, counterY);
+      lowerWarmth.addColorStop(0, 'rgba(255, 248, 235, 0)');
+      lowerWarmth.addColorStop(1, 'rgba(255, 248, 235, 0.22)');
+      ctx.fillStyle = lowerWarmth;
+      ctx.fillRect(0, counterY - 52, w, 52);
+
+      // Live ambient details: drifting jacaranda petals & soaring hadedas over painted Highveld sky
+      if (theme === 'highveld_jacaranda') {
+        ctx.strokeStyle = 'rgba(51, 65, 85, 0.65)';
+        ctx.lineWidth = 1.6;
+        this.hadedas.forEach(b => {
+          if (!calm) {
+            b.x += dt * b.speed;
+            if (b.x > w + 30) b.x = -30;
+          }
+          const wing = calm ? 3 : Math.sin(this.elapsed * 8 + b.x) * 3.5;
+          ctx.beginPath();
+          ctx.moveTo(b.x - 7, b.y + wing);
+          ctx.quadraticCurveTo(b.x - 3, b.y - 3, b.x, b.y);
+          ctx.quadraticCurveTo(b.x + 3, b.y - 3, b.x + 7, b.y + wing);
+          ctx.stroke();
+        });
+        if (!calm) {
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.78)';
+          this.petals.forEach(pt => {
+            pt.x = (pt.x + pt.vx * dt) % (w + 10);
+            pt.y = (pt.y + pt.vy * dt) % (counterY - 10);
+            ctx.beginPath();
+            ctx.ellipse(pt.x, pt.y, pt.size, pt.size * 0.55, pt.rot + this.elapsed, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+      return;
+    }
+
+    // Procedural fallback while painted backdrop is decoding on first frame
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.55);
     if (isSunset || this.state.weather === 'golden_market') {
       sky.addColorStop(0, '#fb923c');
       sky.addColorStop(0.6, '#fde047');
@@ -1017,27 +1249,13 @@ export class ShopStageEngine {
     } else if (this.state.weather === 'rain') {
       sky.addColorStop(0, '#64748b');
       sky.addColorStop(1, '#cbd5e1');
-    } else if (!calm && mult >= 5 && this.state.phase === 'playing') {
-      sky.addColorStop(0, '#fde047');
-      sky.addColorStop(1, '#fdba74');
-    } else if (theme === 'soweto_corner') {
-      sky.addColorStop(0, '#fed7aa');
-      sky.addColorStop(1, '#fef08a');
-    } else if (theme === 'durban_beachfront') {
-      sky.addColorStop(0, '#38bdf8');
-      sky.addColorStop(1, '#bae6fd');
-    } else if (theme === 'cape_bokaap') {
-      sky.addColorStop(0, '#60a5fa');
-      sky.addColorStop(1, '#e0f2fe');
     } else {
       sky.addColorStop(0, '#93c5fd');
       sky.addColorStop(1, '#fef3c7');
     }
-
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // Drifting clouds
     ctx.fillStyle = 'rgba(255,255,255,0.78)';
     this.clouds.forEach(c => {
       if (!calm) {
@@ -1050,165 +1268,43 @@ export class ShopStageEngine {
       ctx.arc(c.x + 27 * c.s, c.y, 12 * c.s, 0, Math.PI * 2);
       ctx.fill();
     });
-
-    // Regional Silhouettes in horizon window (above h * 0.36)
-    const horizonY = h * 0.37;
-
-    if (theme === 'highveld_jacaranda') {
-      // Jacaranda purple blossoms framing left & right
-      ctx.fillStyle = '#a855f7';
-      ctx.beginPath();
-      ctx.arc(28, horizonY - 8, 34, 0, Math.PI * 2);
-      ctx.arc(64, horizonY - 2, 26, 0, Math.PI * 2);
-      ctx.arc(w - 30, horizonY - 8, 36, 0, Math.PI * 2);
-      ctx.arc(w - 68, horizonY, 24, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#c084fc';
-      ctx.beginPath();
-      ctx.arc(38, horizonY - 14, 18, 0, Math.PI * 2);
-      ctx.arc(w - 40, horizonY - 12, 20, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Soaring hadeda silhouettes
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1.8;
-      this.hadedas.forEach(b => {
-        if (!calm) {
-          b.x += dt * b.speed;
-          if (b.x > w + 30) b.x = -30;
-        }
-        const wing = calm ? 3 : Math.sin(this.elapsed * 8 + b.x) * 4;
-        ctx.beginPath();
-        ctx.moveTo(b.x - 8, b.y + wing);
-        ctx.quadraticCurveTo(b.x - 3, b.y - 3, b.x, b.y);
-        ctx.quadraticCurveTo(b.x + 3, b.y - 3, b.x + 8, b.y + wing);
-        ctx.stroke();
-      });
-
-      // Drifting jacaranda petals
-      if (!calm) {
-        ctx.fillStyle = 'rgba(192, 132, 252, 0.72)';
-        this.petals.forEach(pt => {
-          pt.x = (pt.x + pt.vx * dt) % (w + 10);
-          pt.y = (pt.y + pt.vy * dt) % (horizonY + 8);
-          ctx.beginPath();
-          ctx.ellipse(pt.x, pt.y, pt.size, pt.size * 0.55, pt.rot + this.elapsed, 0, Math.PI * 2);
-          ctx.fill();
-        });
-      }
-    } else if (theme === 'soweto_corner') {
-      // Iconic Orlando Cooling Towers silhouette with painted bands
-      const drawTower = (tx: number, bandColor: string) => {
-        ctx.fillStyle = '#94a3b8';
-        ctx.beginPath();
-        ctx.moveTo(tx - 24, horizonY + 4);
-        ctx.quadraticCurveTo(tx - 15, horizonY - 22, tx - 18, horizonY - 46);
-        ctx.lineTo(tx + 18, horizonY - 46);
-        ctx.quadraticCurveTo(tx + 15, horizonY - 22, tx + 24, horizonY + 4);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = bandColor;
-        ctx.fillRect(tx - 17, horizonY - 30, 34, 12);
-      };
-      drawTower(w * 0.24, '#ea580c');
-      drawTower(w * 0.36, '#eab308');
-      // Distant warm roofs
-      ctx.fillStyle = '#b45309';
-      ctx.fillRect(w * 0.62, horizonY - 16, 48, 20);
-      ctx.fillStyle = '#0f766e';
-      ctx.fillRect(w * 0.73, horizonY - 22, 54, 26);
-    } else if (theme === 'cape_bokaap') {
-      // Iconic Table Mountain silhouette + white tablecloth cloud
-      ctx.fillStyle = '#475569';
-      ctx.beginPath();
-      ctx.moveTo(w * 0.1, horizonY + 4);
-      ctx.lineTo(w * 0.28, horizonY - 48);
-      ctx.lineTo(w * 0.68, horizonY - 48);
-      ctx.lineTo(w * 0.86, horizonY + 4);
-      ctx.closePath();
-      ctx.fill();
-      // Tablecloth cloud
-      ctx.fillStyle = 'rgba(255,255,255,0.88)';
-      ctx.beginPath();
-      ctx.roundRect(w * 0.27, horizonY - 52, w * 0.42, 11, 6);
-      ctx.fill();
-      // Jewel-toned Bo-Kaap house tops
-      const bkColors = ['#ec4899', '#14b8a6', '#f59e0b', '#8b5cf6', '#22c55e'];
-      bkColors.forEach((col, i) => {
-        ctx.fillStyle = col;
-        ctx.fillRect(14 + i * 38, horizonY - 14, 34, 18);
-      });
-    } else if (theme === 'durban_beachfront') {
-      // Turquoise Indian Ocean strip + gentle waves
-      ctx.fillStyle = '#0284c7';
-      ctx.fillRect(0, horizonY - 18, w, 24);
-      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-      ctx.lineWidth = 2;
-      for (let i = 0; i < 5; i++) {
-        const wx = ((i * 120 + (calm ? 0 : this.elapsed * 22)) % (w + 60)) - 30;
-        ctx.beginPath();
-        ctx.moveTo(wx, horizonY - 9);
-        ctx.lineTo(wx + 32, horizonY - 9);
-        ctx.stroke();
-      }
-      // Swaying Palm Trees left & right
-      const drawPalm = (px: number, lean: number) => {
-        ctx.strokeStyle = '#78350f';
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.moveTo(px, horizonY + 4);
-        ctx.quadraticCurveTo(px + lean * 0.5, horizonY - 22, px + lean, horizonY - 44);
-        ctx.stroke();
-        ctx.fillStyle = '#15803d';
-        for (let a = 0; a < 5; a++) {
-          const ang = -Math.PI + (a * Math.PI) / 4;
-          ctx.beginPath();
-          ctx.ellipse(
-            px + lean + Math.cos(ang) * 14,
-            horizonY - 44 + Math.sin(ang) * 8,
-            15,
-            5,
-            ang,
-            0,
-            Math.PI * 2
-          );
-          ctx.fill();
-        }
-      };
-      drawPalm(36, 14);
-      drawPalm(w - 36, -14);
-    }
   }
 
   private drawShopInterior(
     ctx: CanvasRenderingContext2D,
     w: number,
-    h: number,
+    _h: number,
     calm: boolean,
     mult: number
   ) {
-    const theme = this.state.equipped.theme;
-    const wallTop = h * 0.36;
-    const wallColors: Record<string, { main: string; trim: string }> = {
-      highveld_jacaranda: { main: '#fde68a', trim: '#f59e0b' },
-      soweto_corner: { main: '#fed7aa', trim: '#ea580c' },
-      cape_bokaap: { main: '#fce7f3', trim: '#ec4899' },
-      durban_beachfront: { main: '#fef9c3', trim: '#06b6d4' },
-    };
-    const wc = wallColors[theme] || wallColors.highveld_jacaranda;
+    const counterY = this.getCounterY();
+    const isNarrow = w < 430;
+    const pillarW = isNarrow ? 12 : 24;
 
-    ctx.fillStyle = wc.main;
-    ctx.fillRect(0, wallTop, w, h * 0.36);
-    ctx.fillStyle = wc.trim;
-    ctx.fillRect(0, wallTop, w, 5);
+    // Warm sunlit wooden kiosk side window jambs framing the painted South African scene
+    const jambGrad = ctx.createLinearGradient(0, 0, pillarW, 0);
+    jambGrad.addColorStop(0, '#78350f');
+    jambGrad.addColorStop(0.7, '#b45309');
+    jambGrad.addColorStop(1, '#92400e');
+    ctx.fillStyle = jambGrad;
+    ctx.fillRect(0, 18, pillarW, counterY - 18);
+    ctx.fillRect(w - pillarW, 18, pillarW, counterY - 18);
+    ctx.strokeStyle = '#1e1b18';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(pillarW, 18);
+    ctx.lineTo(pillarW, counterY);
+    ctx.moveTo(w - pillarW, 18);
+    ctx.lineTo(w - pillarW, counterY);
+    ctx.stroke();
 
     // Warm interior pendant lamp glow during Thursday Rain or Golden Market
     if (this.state.weather === 'rain' || this.state.weather === 'golden_market') {
-      const grad = ctx.createRadialGradient(w * 0.5, wallTop + 20, 8, w * 0.5, wallTop + 40, w * 0.42);
-      grad.addColorStop(0, 'rgba(254, 240, 138, 0.45)');
+      const grad = ctx.createRadialGradient(w * 0.5, 40, 8, w * 0.5, 60, w * 0.44);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.4)');
       grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, wallTop, w, h * 0.36);
+      ctx.fillRect(pillarW, 20, w - pillarW * 2, counterY - 20);
     }
 
     // Physical Shaded Awning Perk Prop: Potted Protea & Strelitzia Veranda Plants
@@ -1218,44 +1314,43 @@ export class ShopStageEngine {
         ctx.strokeStyle = '#1e1b18';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.roundRect(px - 8, h * 0.72 - 14, 16, 14, 3);
+        ctx.roundRect(px - 8, counterY - 14, 16, 14, 3);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = '#15803d';
         ctx.beginPath();
-        ctx.ellipse(px - 6, h * 0.72 - 22, 5, 11, -0.4, 0, Math.PI * 2);
-        ctx.ellipse(px + 6, h * 0.72 - 22, 5, 11, 0.4, 0, Math.PI * 2);
+        ctx.ellipse(px - 6, counterY - 22, 5, 11, -0.4, 0, Math.PI * 2);
+        ctx.ellipse(px + 6, counterY - 22, 5, 11, 0.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#f97316';
         ctx.beginPath();
-        ctx.arc(px, h * 0.72 - 28, 4.5, 0, Math.PI * 2);
+        ctx.arc(px, counterY - 28, 4.5, 0, Math.PI * 2);
         ctx.fill();
       };
-      drawPlant(16);
-      drawPlant(w - 16);
+      drawPlant(pillarW + 10);
+      drawPlant(w - pillarW - 10);
     }
 
     // Physical Hot Vetkoek Oven Prop (glowing fryer + steam curls!)
     if (this.state.activePerks.includes('hot_oven')) {
-      const ox = 22;
-      const oy = h * 0.53;
+      const ox = pillarW + 8;
+      const oy = counterY - 36;
       ctx.fillStyle = '#991b1b';
       ctx.strokeStyle = '#1e1b18';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(ox, oy, 46, 32, 6);
+      ctx.roundRect(ox, oy, 44, 32, 6);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fb923c';
       ctx.beginPath();
-      ctx.roundRect(ox + 6, oy + 7, 34, 16, 4);
+      ctx.roundRect(ox + 6, oy + 7, 32, 16, 4);
       ctx.fill();
-      // Rising steam wisps
       if (!calm) {
         ctx.strokeStyle = 'rgba(255,255,255,0.75)';
         ctx.lineWidth = 2;
         for (let s = 0; s < 3; s++) {
-          const sx = ox + 12 + s * 11;
+          const sx = ox + 11 + s * 10;
           const sy = oy - 4 - ((this.elapsed * 18 + s * 7) % 16);
           ctx.beginPath();
           ctx.arc(sx, sy, 3.5, 0, Math.PI);
@@ -1264,58 +1359,46 @@ export class ShopStageEngine {
       }
     }
 
-    // Physical Fever Sign Marquee (if streak_igniter perk owned)
-    const boardX = w - 122;
-    const boardY = wallTop + 14;
+    // Hanging Chalkboard Menu Sign tucked cleanly in upper-right clear of speech bubble
+    const boardW = isNarrow ? 90 : 104;
+    const boardH = isNarrow ? 30 : 34;
+    const boardX = w - pillarW - boardW - 6;
+    const boardY = isNarrow ? 30 : 34;
+
     if (this.state.activePerks.includes('streak_igniter')) {
       ctx.fillStyle = mult >= 3 ? '#ea580c' : '#7c2d12';
       ctx.strokeStyle = '#1e1b18';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.roundRect(boardX, boardY - 17, 102, 15, 5);
+      ctx.roundRect(boardX, boardY + boardH + 2, boardW, 13, 4);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fef08a';
-      ctx.font = '800 8px Fredoka, Inter, sans-serif';
+      ctx.font = '800 7.5px Fredoka, Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('★ FEVER MARQUEE ★', boardX + 51, boardY - 7);
+      ctx.fillText('★ FEVER MARQUEE ★', boardX + boardW / 2, boardY + boardH + 11);
     }
 
-    // Chalkboard Menu Sign (positioned cleanly above cash register)
+    // Soft chalkboard shadow
+    ctx.fillStyle = 'rgba(30, 16, 8, 0.22)';
+    ctx.beginPath();
+    ctx.roundRect(boardX + 2, boardY + 3, boardW, boardH, 6);
+    ctx.fill();
+
     ctx.fillStyle = '#1c3d2e';
     ctx.strokeStyle = '#78350f';
-    ctx.lineWidth = 2.8;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.roundRect(boardX, boardY - 12, 102, 38, 6);
+    ctx.roundRect(boardX, boardY, boardW, boardH, 6);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#fef9c3';
-    ctx.font = '700 8.5px Fredoka, Inter, sans-serif';
+    ctx.font = `700 ${isNarrow ? 7.8 : 8.5}px Fredoka, Inter, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('MZANSI TUCKSHOP', boardX + 51, boardY);
+    ctx.fillText('MZANSI TUCKSHOP', boardX + boardW / 2, boardY + (isNarrow ? 12 : 13));
     ctx.fillStyle = '#86efac';
-    ctx.font = '600 7.5px Inter, sans-serif';
-    ctx.fillText('VETKOEK • PIE • FRESH!', boardX + 51, boardY + 14);
-
-    // Snack Shelf positioned cleanly away from Senior queued customer
-    const shelfX = this.state.grade === 'senior' ? Math.max(106, w * 0.19) : 80;
-    const shelfY = h * 0.49;
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(shelfX, shelfY, Math.min(112, w * 0.21), 5);
-    const jarColors = ['#ef4444', '#22c55e', '#3b82f6', '#f97316'];
-    for (let i = 0; i < 4; i++) {
-      const jx = shelfX + 5 + i * 25;
-      const jy = shelfY - 17;
-      ctx.fillStyle = jarColors[i];
-      ctx.strokeStyle = '#1e1b18';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(jx, jy, 15, 17, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fff8ed';
-      ctx.fillRect(jx + 3, jy + 5, 9, 4);
-    }
+    ctx.font = `600 ${isNarrow ? 6.8 : 7.5}px Inter, sans-serif`;
+    ctx.fillText('VETKOEK • PIE • FRESH', boardX + boardW / 2, boardY + (isNarrow ? 23 : 25));
   }
 
   private drawAwning(ctx: CanvasRenderingContext2D, w: number, calm: boolean, mult: number) {
@@ -1603,12 +1686,13 @@ export class ShopStageEngine {
     border: string
   ) {
     ctx.save();
-    const isNarrow = this.width < 420;
+    const isNarrow = this.width < 430;
     ctx.font = `700 ${isNarrow ? 9.5 : 10.5}px Inter, sans-serif`;
-    const maxW = isNarrow ? Math.min(138, this.width * 0.41) : 185;
-    const tw = Math.min(maxW, ctx.measureText(text).width + 16);
-    const bx = Math.max(8, Math.min(this.width - tw - 10, x));
-    const by = Math.max(28, y + (isNarrow ? 12 : 0));
+    const maxW = isNarrow ? Math.min(134, this.width - x - 18) : 185;
+    const clampedMaxW = Math.max(88, maxW);
+    const tw = Math.min(clampedMaxW, ctx.measureText(text).width + 16);
+    const bx = Math.max(16, Math.min(this.width - tw - 16, x));
+    const by = Math.max(28, y);
 
     ctx.fillStyle = bg;
     ctx.strokeStyle = border;
@@ -1685,8 +1769,8 @@ export class ShopStageEngine {
         if (s.t >= 1) {
           s.landed = true;
           if (!calm) {
-            s.scaleX = 1.25;
-            s.scaleY = 0.76;
+            s.scaleX = 1.24;
+            s.scaleY = 0.77;
           }
         }
       } else {
@@ -1696,13 +1780,30 @@ export class ShopStageEngine {
 
       const ease = 1 - Math.pow(1 - s.t, 3);
       const x = s.startX + (s.targetX - s.startX) * ease;
-      const arc = s.landed ? 0 : Math.sin(s.t * Math.PI) * 40;
+      const arc = s.landed ? 0 : Math.sin(s.t * Math.PI) * 32;
       const y = s.startY + (s.targetY - s.startY) * ease - arc;
 
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(s.scaleX, s.scaleY);
       blitCelSnack(ctx, this.spriteCache, s.itemId, 28, this.dpr);
+      ctx.restore();
+    }
+
+    // Playful bounce-back animation when a child drops an unrequested snack
+    for (let i = this.rejectedSnacks.length - 1; i >= 0; i--) {
+      const rj = this.rejectedSnacks[i];
+      rj.t += dt / rj.duration;
+      if (rj.t >= 1) {
+        this.rejectedSnacks.splice(i, 1);
+        continue;
+      }
+      const wobble = calm ? 0 : Math.sin(rj.t * Math.PI * 4) * 7 * (1 - rj.t);
+      const dropY = rj.y + rj.t * rj.t * 36;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - rj.t);
+      ctx.translate(rj.x + wobble, dropY);
+      blitCelSnack(ctx, this.spriteCache, rj.itemId, 26, this.dpr);
       ctx.restore();
     }
   }
